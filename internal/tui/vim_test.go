@@ -428,7 +428,7 @@ func TestBottomLineShowsModeOnce(t *testing.T) {
 	if strings.Count(stripANSI(out), "NORMAL") != 1 {
 		t.Error("the mode should appear once, at the bottom")
 	}
-	typeKeys(r, "/")
+	r.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
 	lines = strings.Split(r.View(), "\n")
 	if !strings.HasPrefix(strings.TrimSpace(stripANSI(lines[len(lines)-1])), "INSERT") {
 		t.Error("insert mode should show INSERT at the bottom left")

@@ -63,6 +63,9 @@ func (b *base) region(def string) string {
 type DuckDuckGo struct {
 	base
 	safe string
+	// vqdURL and imageURL override the image endpoints in tests.
+	vqdURL   string
+	imageURL string
 }
 
 func (d *DuckDuckGo) SearchURL(q Query) string {
@@ -70,6 +73,9 @@ func (d *DuckDuckGo) SearchURL(q Query) string {
 }
 
 func (d *DuckDuckGo) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return d.images(ctx, q)
+	}
 	form := url.Values{"q": {q.Text}}
 	if r := d.region(""); r != "" {
 		form.Set("kl", r)
@@ -209,6 +215,8 @@ func ddgUnwrap(href string) string {
 type Bing struct {
 	base
 	safe string
+	// imagesURL overrides the image endpoint in tests.
+	imagesURL string
 }
 
 func (b *Bing) SearchURL(q Query) string {
@@ -216,6 +224,9 @@ func (b *Bing) SearchURL(q Query) string {
 }
 
 func (b *Bing) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return b.images(ctx, q)
+	}
 	v := url.Values{"q": {q.Text}, "setlang": {"en-US"}, "form": {"QBLH"}}
 	if r := b.region(""); r != "" {
 		v.Set("cc", r)
@@ -296,6 +307,9 @@ func (g *Google) SearchURL(q Query) string {
 }
 
 func (g *Google) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return g.images(ctx, q)
+	}
 	key, err := g.cfg.Secret(ctx, "api_key")
 	if err != nil {
 		return nil, err
@@ -353,9 +367,10 @@ const kagiHint = "set [engines.kagi] api_key to a Kagi Search API key (kagi.com/
 // a session token (from the "Session Link" in Kagi's account settings).
 type Kagi struct {
 	base
-	// apiURL and htmlURL override endpoints in tests.
-	apiURL  string
-	htmlURL string
+	// apiURL, htmlURL and summarizeURL override endpoints in tests.
+	apiURL       string
+	htmlURL      string
+	summarizeURL string
 }
 
 func (k *Kagi) SearchURL(q Query) string {
@@ -363,6 +378,9 @@ func (k *Kagi) SearchURL(q Query) string {
 }
 
 func (k *Kagi) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return k.images(ctx, q)
+	}
 	key, err := k.cfg.Secret(ctx, "api_key")
 	if err != nil {
 		return nil, err
@@ -379,11 +397,17 @@ func (k *Kagi) Search(ctx context.Context, q Query) ([]Result, error) {
 		// A Session Link is a URL and people paste it into api_key, which is
 		// the documented Kagi credential. The Search API cannot use it, but
 		// the HTML interface can, so keep searching on the subscription
-		// instead of failing with a hint the user cannot act on.
-		if !isAuthErr(err) || !isSessionLink(key) {
+		// instead of failing with a hint the user cannot act on. An API key
+		// that is over its quota (or otherwise refused) can fall back the
+		// same way, and that fallback is what makes paging work when the API
+		// itself will not answer.
+		if !isAuthErr(err) && !isSessionLink(key) && !isQuotaErr(err) {
 			return nil, err
 		}
-		return k.html(ctx, q, kagiToken(key))
+		if rs, herr := k.html(ctx, q, kagiToken(key)); herr == nil {
+			return rs, nil
+		}
+		return nil, err
 	}
 	if tok == "" {
 		return nil, &AuthError{Engine: "kagi", Hint: "api_key (Search API) or token (Session Link token)"}
@@ -397,7 +421,7 @@ func (k *Kagi) Search(ctx context.Context, q Query) ([]Result, error) {
 	if !session {
 		if rs, err := k.api(ctx, q, tok); err == nil {
 			return rs, nil
-		} else if !isAuthErr(err) {
+		} else if !isAuthErr(err) && !isQuotaErr(err) {
 			return nil, err
 		}
 	}
@@ -481,6 +505,21 @@ func isAuthErr(err error) bool {
 		}
 		if he.Status == http.StatusBadRequest &&
 			(strings.Contains(he.Body, "invalid_token") || strings.Contains(he.Body, "unauthorized")) {
+			return true
+		}
+	}
+	return false
+}
+
+// isQuotaErr reports whether Kagi refused the call because the credential has
+// no API allowance left; the HTML interface can still work in that case.
+func isQuotaErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{"usage limit", "usage_limit", "quota", "credit"} {
+		if strings.Contains(msg, s) {
 			return true
 		}
 	}
@@ -574,6 +613,9 @@ func (b *Brave) SearchURL(q Query) string {
 }
 
 func (b *Brave) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return b.images(ctx, q)
+	}
 	key, err := b.cfg.Secret(ctx, "api_key")
 	if err != nil {
 		return nil, err
@@ -695,6 +737,9 @@ func (s *SearXNG) SearchURL(q Query) string {
 }
 
 func (s *SearXNG) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return s.images(ctx, q)
+	}
 	if s.cfg.BaseURL == "" {
 		return nil, &AuthError{Engine: s.name, Hint: "set base_url to a SearXNG instance with the json format enabled"}
 	}

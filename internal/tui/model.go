@@ -99,6 +99,28 @@ type Model struct {
 	// cache of rendered list items keyed by width
 	items      [][]string
 	itemsWidth int
+
+	// find is the in-view search (/): its prompt, the term, the matches and
+	// the selected match. It never runs a new web search.
+	find findState
+	// bangMenu is the !bang dropdown shown while one is typed.
+	bangMenu bangMenu
+	// answer is the engine's AI summary for a query ending in "?".
+	answer *engine.Answer
+	// thumbs caches downloaded image previews by URL (bounded).
+	thumbs map[string][]byte
+}
+
+// findState is the "/" search over what is on screen.
+type findState struct {
+	active bool
+	input  textinput.Model
+	// term is the accepted pattern; hits are indexes into results (list) or
+	// lines of the detail text, and idx selects one of them.
+	term  string
+	hits  []int
+	idx   int
+	lines bool // hits are line numbers in the detail view
 }
 
 // navEntry is one entry in the search history. The results are kept so
@@ -159,6 +181,10 @@ func New(a *app.App, query string, opts app.PlanOptions) *Model {
 	}
 	m.detail = viewport.New(0, 0)
 	m.help = viewport.New(0, 0)
+	m.find.input = textinput.New()
+	m.find.input.Prompt = ""
+	m.find.input.CharLimit = 256
+	m.thumbs = map[string][]byte{}
 	notes := append([]string{}, a.Warnings...)
 	if len(unknown) > 0 {
 		notes = append(notes, "unknown [keys] actions: "+strings.Join(unknown, ", "))
@@ -199,6 +225,21 @@ type codeMsg struct {
 
 type flashMsg struct{ pid, id int }
 
+// answerMsg carries an AI summary for a question.
+type answerMsg struct {
+	pid int
+	id  int
+	ans *engine.Answer
+}
+
+// thumbMsg carries a downloaded image preview.
+type thumbMsg struct {
+	pid  int
+	url  string
+	data []byte
+	err  error
+}
+
 type editorDoneMsg struct {
 	pid     int
 	purpose string // "compose" | "view"
@@ -217,6 +258,8 @@ func (m resultsMsg) paneID() int     { return m.pid }
 func (m pageMsg) paneID() int        { return m.pid }
 func (m codeMsg) paneID() int        { return m.pid }
 func (m flashMsg) paneID() int       { return m.pid }
+func (m answerMsg) paneID() int      { return m.pid }
+func (m thumbMsg) paneID() int       { return m.pid }
 func (m editorDoneMsg) paneID() int  { return m.pid }
 func (m browserDoneMsg) paneID() int { return m.pid }
 
@@ -296,6 +339,8 @@ func (m *Model) search(text string) tea.Cmd {
 	m.loading = true
 	m.previousPlan = m.plan
 	m.plan = plan
+	m.answer = nil
+	m.find.term, m.find.hits, m.find.idx = "", nil, 0
 	m.mode = modeNormal
 	m.input.Blur()
 	a := m.app
@@ -410,6 +455,9 @@ func (m *Model) setResults(rs []engine.Result) {
 	m.results = rs
 	m.sel, m.offset = 0, 0
 	m.items = nil
+	if m.find.term != "" && !m.find.lines {
+		m.recomputeFind()
+	}
 }
 
 func (m *Model) typeCycle() tea.Cmd {
@@ -469,12 +517,33 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case answerMsg:
+		if msg.id == m.searchID && msg.ans != nil && strings.TrimSpace(msg.ans.Text) != "" {
+			m.answer = msg.ans
+			m.items = nil
+			m.resize()
+		}
+		return m, nil
+
+	case thumbMsg:
+		if len(m.thumbs) >= 8 {
+			m.thumbs = map[string][]byte{}
+		}
+		// A nil value marks a URL whose download failed, so the preview does
+		// not ask for it again.
+		m.thumbs[msg.url] = msg.data
+		m.refreshDetail()
+		return m, nil
+
 	case resultsMsg:
 		if msg.id != m.searchID {
 			return m, nil
 		}
 		m.loading = false
-		if msg.err == nil && msg.plan.Engine != nil && msg.plan.Engine.Name() == "bing" &&
+		// Some engines (and the fallbacks they land on) answer a page
+		// request with the page they already showed. Say so instead of
+		// pretending the page changed.
+		if msg.err == nil && msg.plan.Engine != nil &&
 			m.previousPlan.Engine != nil && msg.plan.Query.Page > 1 && msg.plan.Query.Page != m.previousPlan.Query.Page &&
 			len(msg.results) > 0 && len(msg.results) == len(m.results) {
 			same := true
@@ -487,7 +556,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if same {
 				m.plan = m.previousPlan
 				m.opts.Page = m.plan.Query.Page
-				m.err = fmt.Errorf("bing returned the same results for page %d; pagination may be blocked", msg.plan.Query.Page)
+				m.err = fmt.Errorf("%s returned the same results for page %d; pagination is blocked for this engine", msg.plan.Engine.Name(), msg.plan.Query.Page)
 				m.resize()
 				return m, nil
 			}
@@ -511,6 +580,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.plan.Lucky && len(msg.results) > 0 {
 			cmds = append(cmds, m.openURL(msg.results[0].URL))
+		}
+		if msg.plan.Query.Question {
+			cmds = append(cmds, m.fetchAnswer(msg.plan, msg.results))
 		}
 		return m, tea.Batch(cmds...)
 
@@ -599,8 +671,18 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	if m.picker.open {
 		return m.pickerKey(msg)
 	}
+	if m.find.active {
+		return m.findKey(msg)
+	}
+	if m.mode == modeInsert && m.bangMenu.open {
+		if handled, cmd := m.bangMenuKey(msg); handled {
+			return cmd
+		}
+	}
 	switch m.mode {
 	case modeHelp:
+		// The help is a floating window over the frame: it scrolls like a
+		// buffer and closes with ? , q or esc.
 		switch {
 		case k.is(msg, ActHelp), k.is(msg, ActBack), k.is(msg, ActQuit):
 			m.mode = m.prev
@@ -608,10 +690,18 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.help.ScrollDown(1)
 		case k.is(msg, ActUp):
 			m.help.ScrollUp(1)
+		case msg.String() == "h", msg.String() == "left":
+			m.help.ScrollLeft(2)
+		case msg.String() == "l", msg.String() == "right":
+			m.help.ScrollRight(2)
 		case k.is(msg, ActPageDown):
 			m.help.HalfPageDown()
 		case k.is(msg, ActPageUp):
 			m.help.HalfPageUp()
+		case msg.String() == "g", msg.String() == "home":
+			m.help.GotoTop()
+		case msg.String() == "G", msg.String() == "end":
+			m.help.GotoBottom()
 		}
 		return nil
 
@@ -624,6 +714,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			// ? and other bindings work).
 			m.mode = modeNormal
 			m.input.Blur()
+			m.bangMenu = bangMenu{}
 			return nil
 		case "ctrl+l":
 			m.input.CursorEnd()
@@ -634,6 +725,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			if m.completeBang() {
 				return nil
 			}
+			m.bangMenu = bangMenu{}
 			m.openPicker(0)
 			return nil
 		case "shift+tab":
@@ -645,6 +737,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 				m.input.SetValue(m.history[m.histIdx])
 				m.input.CursorEnd()
 			}
+			m.refreshBangMenu()
 			return nil
 		case "down", "ctrl+n":
 			if m.histIdx < len(m.history)-1 {
@@ -659,6 +752,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		var cmd tea.Cmd
 		m.input, cmd = m.input.Update(msg)
+		m.refreshBangMenu()
 		return cmd
 	}
 
@@ -798,6 +892,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return m.openURL(r.URL)
 		}
 	case k.is(key, ActOpenSearchPage):
+		if hasResult && r.Image != nil && r.Image.Source != "" {
+			return m.openURL(r.Image.Source)
+		}
 		if m.plan.Engine != nil {
 			return m.openURL(m.plan.Engine.SearchURL(m.plan.Query))
 		}
@@ -834,6 +931,36 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			delete(m.pageErrs, r.URL)
 			return m.fetchPage(r.URL, "")
 		}
+	case k.is(key, ActFind):
+		return m.startFind()
+	case k.is(key, ActFindNext):
+		// n is the next match after a / search, otherwise the next page,
+		// as in vim.
+		if strings.TrimSpace(m.find.term) != "" {
+			return m.findJump(1)
+		}
+		if m.plan.Engine != nil {
+			m.opts.Page = m.plan.Query.Page + 1
+			return m.rerunPage()
+		}
+	case k.is(key, ActFindPrev):
+		if strings.TrimSpace(m.find.term) != "" {
+			return m.findJump(-1)
+		}
+		if m.plan.Engine != nil && m.plan.Query.Page > 1 {
+			m.opts.Page = m.plan.Query.Page - 1
+			return m.rerunPage()
+		}
+	case k.is(key, ActImages):
+		return m.imagesCmd()
+	case k.is(key, ActNextChannel):
+		return m.cycleChannel(1)
+	case k.is(key, ActPrevChannel):
+		return m.cycleChannel(-1)
+	case k.is(key, ActNextSource):
+		return m.cycleSource(1)
+	case k.is(key, ActPrevSource):
+		return m.cycleSource(-1)
 	case k.is(key, ActNextPage):
 		if m.plan.Engine != nil {
 			m.opts.Page = m.plan.Query.Page + 1
@@ -858,7 +985,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 }
 
 func (m *Model) rerunPage() tea.Cmd {
+	// Page with the engine the user asked for: after a fallback, results came
+	// from another engine, and paging must not quietly adopt it.
 	m.opts.Engine = m.plan.Engine.Name()
+	if m.plan.FallbackFrom != "" {
+		m.opts.Engine = m.plan.FallbackFrom
+	}
 	m.opts.Kind = m.plan.Query.Kind
 	m.stripBang()
 	return m.search(m.plan.Query.Text)
@@ -892,20 +1024,29 @@ func (m *Model) showDetails() tea.Cmd {
 	m.mode = modeDetail
 	m.refreshDetail()
 	m.detail.GotoTop()
-	if r.Code == nil && m.pendingPage != r.URL {
+	var cmds []tea.Cmd
+	if c := m.prefetchArt(); c != nil {
+		cmds = append(cmds, c)
+	}
+	if r.Code == nil && r.Image == nil && m.pendingPage != r.URL {
 		if _, cached := m.pages[r.URL]; !cached {
 			delete(m.pageErrs, r.URL)
-			return m.fetchPage(r.URL, "")
+			cmds = append(cmds, m.fetchPage(r.URL, ""))
 		}
 	}
-	return nil
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) move(d int) {
 	if len(m.results) == 0 {
 		return
 	}
+	prev := m.sel
 	m.sel = min(max(m.sel+d, 0), len(m.results)-1)
+	if m.sel != prev {
+		// The selected result expands in place, so the rendered rows change.
+		m.items = nil
+	}
 	m.ensureVisible()
 	m.refreshDetail()
 	if m.mode == modeDetail {
@@ -1103,7 +1244,11 @@ func (m *Model) jump(i int) {
 	if len(m.results) == 0 {
 		return
 	}
+	prev := m.sel
 	m.sel = min(max(i, 0), len(m.results)-1)
+	if m.sel != prev {
+		m.items = nil
+	}
 	m.ensureVisible()
 	m.refreshDetail()
 }

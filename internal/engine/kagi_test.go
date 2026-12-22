@@ -133,6 +133,32 @@ func TestKagiTokenFallsBackToHTML(t *testing.T) {
 	}
 }
 
+// TestKagiQuotaErrorFallsBackToHTML covers a Search API key that is over its
+// allowance: the API refuses with a usage-limit error (not an auth error), and
+// the subscription's HTML interface still answers, which is what keeps paging
+// and AI summaries working on such an account.
+func TestKagiQuotaErrorFallsBackToHTML(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":null,"errors":[{"code":"general.usage_limit","message":"API usage limits are temporarily unsupported."}]}`))
+	}))
+	defer api.Close()
+	html := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body><div class="search-result"><a class="__sri_title_link" href="https://html.example">From HTML</a></div></body></html>`))
+	}))
+	defer html.Close()
+
+	k := newKagiEngine(t, &config.Engine{APIKey: "spent-key"}, api.URL, html.URL)
+	rs, err := k.Search(context.Background(), Query{Text: "q"})
+	if err != nil {
+		t.Fatalf("a quota error should fall back to the HTML interface: %v", err)
+	}
+	if len(rs) != 1 || rs[0].URL != "https://html.example" {
+		t.Errorf("results = %+v", rs)
+	}
+}
+
 // TestKagiRejectedKeyIsAuthError checks the message users see for a bad key.
 func TestKagiRejectedKeyIsAuthError(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

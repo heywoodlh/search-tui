@@ -7,7 +7,7 @@ default_engine = "duckduckgo"     # any engine name or bang alias
 # default_code_engine = "github"  # default: github if a token is available, else sourcegraph
 fallback_engine = "bing"          # tried when a web search fails (rate limit, captcha); "none" disables
 # max_body_kb = 2048              # cap on downloaded response/page size (512 in low_power)
-default_type = "web"              # web | code | repos | issues
+default_type = "web"              # web | code | repos | issues | packages | options | images
 # results = 20                    # 10 in low_power mode
 timeout = "15s"
 low_power = false                 # fewer results, smaller downloads, no animations
@@ -24,7 +24,9 @@ clipboard = "auto"                # auto | osc52 | tmux | command | none
 [summary]
 enabled = true
 sentences = 3
-# Optional: pipe results to a local model for an abstractive summary.
+# Optional: pipe results to a local model for an abstractive summary. It also
+# answers a query that ends in "?" on engines without an AI summary of their
+# own (Kagi and Brave have one).
 # command = "ollama run llama3.2:1b"
 # command_timeout = "60s"
 

@@ -23,42 +23,42 @@ func mk(name string, c *Client, ec *config.Engine, kinds ...Kind) base {
 
 var builtins = []builtin{
 	{
-		info: Info{Name: "duckduckgo", Description: "DuckDuckGo (HTML endpoint, no key)", Bangs: []string{"ddg", "d", "duck"}, Kinds: []Kind{KindWeb}},
+		info: Info{Name: "duckduckgo", Description: "DuckDuckGo (HTML endpoint, no key)", Bangs: []string{"ddg", "d", "duck"}, Kinds: []Kind{KindWeb, KindImages}},
 		make: func(c *Client, ec *config.Engine) Engine {
-			return &DuckDuckGo{base: mk("duckduckgo", c, ec, KindWeb), safe: c.SafeSearch}
+			return &DuckDuckGo{base: mk("duckduckgo", c, ec, KindWeb, KindImages), safe: c.SafeSearch}
 		},
 	},
 	{
-		info:  Info{Name: "google", Description: "Google Programmable Search API", Bangs: []string{"g", "google"}, Kinds: []Kind{KindWeb}, Auth: "required"},
+		info:  Info{Name: "google", Description: "Google Programmable Search API", Bangs: []string{"g", "google"}, Kinds: []Kind{KindWeb, KindImages}, Auth: "required"},
 		ready: func(ec *config.Engine) bool { return ec.HasSecret("api_key") && ec.HasSecret("cx") },
 		hint:  "api_key and cx",
 		web:   "https://www.google.com/search?q={query}",
 		make: func(c *Client, ec *config.Engine) Engine {
-			return &Google{base: mk("google", c, ec, KindWeb), safe: c.SafeSearch}
+			return &Google{base: mk("google", c, ec, KindWeb, KindImages), safe: c.SafeSearch}
 		},
 	},
 	{
-		info: Info{Name: "bing", Description: "Bing (HTML, best effort)", Bangs: []string{"b", "bing"}, Kinds: []Kind{KindWeb}},
+		info: Info{Name: "bing", Description: "Bing (HTML, best effort)", Bangs: []string{"b", "bing"}, Kinds: []Kind{KindWeb, KindImages}},
 		make: func(c *Client, ec *config.Engine) Engine {
-			return &Bing{base: mk("bing", c, ec, KindWeb), safe: c.SafeSearch}
+			return &Bing{base: mk("bing", c, ec, KindWeb, KindImages), safe: c.SafeSearch}
 		},
 	},
 	{
-		info:  Info{Name: "kagi", Description: "Kagi (API key or session token)", Bangs: []string{"k", "kagi"}, Kinds: []Kind{KindWeb}, Auth: "required"},
+		info:  Info{Name: "kagi", Description: "Kagi (API key or session token)", Bangs: []string{"k", "kagi"}, Kinds: []Kind{KindWeb, KindImages}, Auth: "required"},
 		ready: func(ec *config.Engine) bool { return ec.HasSecret("api_key") || ec.HasSecret("token") },
 		hint:  "api_key or token",
 		web:   "https://kagi.com/search?q={query}",
 		make: func(c *Client, ec *config.Engine) Engine {
-			return &Kagi{base: mk("kagi", c, ec, KindWeb)}
+			return &Kagi{base: mk("kagi", c, ec, KindWeb, KindImages)}
 		},
 	},
 	{
-		info:  Info{Name: "brave", Description: "Brave Search API", Bangs: []string{"br", "brave"}, Kinds: []Kind{KindWeb}, Auth: "required"},
+		info:  Info{Name: "brave", Description: "Brave Search API", Bangs: []string{"br", "brave"}, Kinds: []Kind{KindWeb, KindImages}, Auth: "required"},
 		ready: func(ec *config.Engine) bool { return ec.HasSecret("api_key") },
 		hint:  "api_key",
 		web:   "https://search.brave.com/search?q={query}",
 		make: func(c *Client, ec *config.Engine) Engine {
-			return &Brave{base: mk("brave", c, ec, KindWeb), safe: c.SafeSearch}
+			return &Brave{base: mk("brave", c, ec, KindWeb, KindImages), safe: c.SafeSearch}
 		},
 	},
 	{
@@ -71,11 +71,11 @@ var builtins = []builtin{
 		},
 	},
 	{
-		info:  Info{Name: "searxng", Description: "SearXNG instance (set base_url)", Bangs: []string{"sx", "searx", "searxng"}, Kinds: []Kind{KindWeb}, Auth: "optional"},
+		info:  Info{Name: "searxng", Description: "SearXNG instance (set base_url)", Bangs: []string{"sx", "searx", "searxng"}, Kinds: []Kind{KindWeb, KindImages}, Auth: "optional"},
 		ready: func(ec *config.Engine) bool { return ec.BaseURL != "" },
 		hint:  "base_url",
 		make: func(c *Client, ec *config.Engine) Engine {
-			return &SearXNG{base: mk("searxng", c, ec, KindWeb)}
+			return &SearXNG{base: mk("searxng", c, ec, KindWeb, KindImages)}
 		},
 	},
 	{
@@ -124,6 +124,18 @@ var builtins = []builtin{
 		typ:  "gitea",
 		make: func(c *Client, ec *config.Engine) Engine {
 			return &Gitea{base: mk("codeberg", c, ec, KindRepos)}
+		},
+	},
+	{
+		info: Info{Name: "nixpkgs", Description: "nixpkgs packages (search.nixos.org)", Bangs: []string{"np", "nixpkg", "nixpkgs"}, Kinds: []Kind{KindPackages}},
+		make: func(c *Client, ec *config.Engine) Engine {
+			return &NixPackages{base: mk("nixpkgs", c, ec, KindPackages)}
+		},
+	},
+	{
+		info: Info{Name: "nixopts", Description: "NixOS / Home Manager / nix-darwin options (search.nixos.org)", Bangs: []string{"no", "nixopt", "nixopts"}, Kinds: []Kind{KindOptions}},
+		make: func(c *Client, ec *config.Engine) Engine {
+			return &NixOptions{base: mk("nixopts", c, ec, KindOptions)}
 		},
 	},
 }

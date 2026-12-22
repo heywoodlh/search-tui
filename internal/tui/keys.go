@@ -33,6 +33,14 @@ const (
 	ActSummarizePage  Action = "summarize_page"
 	ActNextPage       Action = "next_page"
 	ActPrevPage       Action = "prev_page"
+	ActFind           Action = "find"         // search the current view's contents
+	ActFindNext       Action = "find_next"    // next match of the last / search
+	ActFindPrev       Action = "find_prev"    // previous match
+	ActImages         Action = "images"       // search images for the query
+	ActNextChannel    Action = "next_channel" // nix channel forward
+	ActPrevChannel    Action = "prev_channel" // nix channel back
+	ActNextSource     Action = "next_source"  // option source forward
+	ActPrevSource     Action = "prev_source"  // option source back
 	ActHistoryBack    Action = "history_back"
 	ActHistoryForward Action = "history_forward"
 	ActNextEngine     Action = "next_engine"
@@ -70,7 +78,8 @@ type actionDef struct {
 
 // actionDefs is ordered by status-bar priority.
 var actionDefs = []actionDef{
-	{ActSearch, []string{"/", "i", "ctrl+l"}, "edit query in the search bar (insert mode)", "search"},
+	{ActSearch, []string{"ctrl+l", "i"}, "edit query in the search bar (insert mode)", "search"},
+	{ActFind, []string{"/"}, "search this view's contents (results, or the open page)", "find"},
 	{ActDetails, []string{"enter", "l", "right", " "}, "show result details / focus preview", "details"},
 	{ActOpen, []string{"o"}, "open result in browser", "open"},
 	{ActYankURL, []string{"y"}, "copy result URL", "yank"},
@@ -91,13 +100,20 @@ var actionDefs = []actionDef{
 	{ActEditResults, []string{"E"}, "open all results as Markdown in $EDITOR", ""},
 	{ActCompose, []string{"ctrl+e", "c"}, "compose query in $EDITOR", ""},
 	{ActOpenSearchPage, []string{"O"}, "open the engine's search page in browser", ""},
-	{ActNextPage, []string{"n", "]"}, "next results page", "next pg"},
-	{ActPrevPage, []string{"p", "N", "["}, "previous results page", "prev pg"},
+	{ActNextPage, []string{"n"}, "next results page", "next pg"},
+	{ActPrevPage, []string{"p", "N"}, "previous results page", "prev pg"},
+	{ActFindNext, []string{"n"}, "next / match (with a / search, n pages instead)", ""},
+	{ActFindPrev, []string{"N"}, "previous / match (with a / search, N pages instead)", ""},
+	{ActImages, []string{"I"}, "search images for the query (toggle back to web)", "images"},
+	{ActNextChannel, []string{"]"}, "next nix channel", "channel"},
+	{ActPrevChannel, []string{"["}, "previous nix channel", ""},
+	{ActNextSource, []string{"}"}, "next option source (nixos/home-manager/nix-darwin)", ""},
+	{ActPrevSource, []string{"{"}, "previous option source", ""},
 	{ActHistoryBack, []string{"H"}, "go back in search history", ""},
 	{ActHistoryForward, []string{"L"}, "go forward in search history", ""},
 	{ActNextEngine, []string{"tab"}, "engine picker (press again to move down)", "engines"},
 	{ActPrevEngine, []string{"shift+tab"}, "engine picker (move up)", ""},
-	{ActCycleType, []string{"t"}, "cycle search type (web/code/repos/issues)", "type"},
+	{ActCycleType, nil, "cycle search type (:type web|code|repos|issues|packages|options|images)", "type"},
 	{ActRefresh, []string{"r", "ctrl+r"}, "re-run search", ""},
 	{ActCommand, []string{":"}, "command line (:help commands)", ""},
 	{ActVisual, []string{"v"}, "visual mode: select text in the details (y copies)", ""},
@@ -282,7 +298,9 @@ func (km keyMap) helpLines() [][2]string {
 	var out [][2]string
 	for _, a := range km.order {
 		b := km.b[a]
-		if !b.Enabled() {
+		// n and N are already documented as paging; find next/previous is
+		// described in the find section instead of a second table row.
+		if !b.Enabled() || a == ActFindNext || a == ActFindPrev {
 			continue
 		}
 		out = append(out, [2]string{b.Help().Key, b.Help().Desc})

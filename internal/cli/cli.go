@@ -43,6 +43,7 @@ func version() string {
 type options struct {
 	engine, typ, lang, repo, config string
 	theme, browser, field           string
+	channel, source                 string
 	listThemes                      bool
 	code, jsonOut, md, open, lucky  bool
 	printURL, tui, compose, edit    bool
@@ -67,7 +68,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	fs.StringVarP(&o.engine, "engine", "e", "", "engine name or bang (e.g. ddg, g, gh, sg)")
 	fs.BoolVarP(&o.code, "code", "c", false, "code search (uses default_code_engine unless --engine supports code)")
-	fs.StringVarP(&o.typ, "type", "t", "", "search type: web, code, repos, issues")
+	fs.StringVarP(&o.typ, "type", "t", "", "search type: web, code, repos, issues, packages, options, images")
+	fs.StringVar(&o.channel, "channel", "", "nix channel for packages/options (default unstable)")
+	fs.StringVar(&o.source, "source", "", "options source: nixos, home-manager, nix-darwin")
 	fs.StringVarP(&o.lang, "lang", "l", "", "code language filter")
 	fs.StringVarP(&o.repo, "repo", "r", "", "code repository filter (owner/name)")
 	fs.IntVarP(&o.limit, "limit", "n", 0, "number of results")
@@ -184,7 +187,7 @@ Flags:
 	if o.code {
 		kind = engine.KindCode
 	}
-	popts := app.PlanOptions{Engine: o.engine, Kind: kind, Page: o.page, Limit: o.limit, Lang: o.lang, Repo: o.repo}
+	popts := app.PlanOptions{Engine: o.engine, Kind: kind, Page: o.page, Limit: o.limit, Lang: o.lang, Repo: o.repo, Channel: o.channel, Source: o.source}
 	query := strings.Join(fs.Args(), " ")
 
 	if o.compose {
@@ -308,7 +311,11 @@ Flags:
 		}
 		return viewInEditor(cfg, "results.md", md, 0)
 	}
-	printResults(stdout, a.Theme, plan, rs, sum, showSummary)
+	var ans *engine.Answer
+	if plan.Query.Question {
+		ans = a.Answer(ctx, &plan, rs)
+	}
+	printResults(stdout, a.Theme, plan, rs, sum, ans, showSummary)
 	return nil
 }
 
@@ -411,7 +418,7 @@ func termWidth() int {
 	return 80
 }
 
-func printResults(w io.Writer, th theme.Theme, plan app.Plan, rs []engine.Result, sum app.Summary, showSummary bool) {
+func printResults(w io.Writer, th theme.Theme, plan app.Plan, rs []engine.Result, sum app.Summary, ans *engine.Answer, showSummary bool) {
 	width := termWidth()
 	accent := theme.Fg(th.Accent).Bold(true)
 	title := theme.Fg(th.Title).Bold(true)
@@ -419,10 +426,23 @@ func printResults(w io.Writer, th theme.Theme, plan app.Plan, rs []engine.Result
 	muted := theme.Fg(th.Muted)
 	code := theme.Fg(th.Code)
 	wrap := theme.Fg(th.Text).Width(max(width-4, 20))
+	plain := theme.Fg(th.Text)
 
 	if len(rs) == 0 {
 		fmt.Fprintln(w, muted.Render("No results."))
 		return
+	}
+	if ans != nil && strings.TrimSpace(ans.Text) != "" {
+		label := "AI summary"
+		if ans.Engine != "" {
+			label += " · " + ans.Engine
+		}
+		fmt.Fprintln(w, accent.Render(label))
+		fmt.Fprintln(w, indent(wrap.Render(ans.Text), "  "))
+		for _, u := range ans.Sources {
+			fmt.Fprintln(w, indent(muted.Render(u), "  "))
+		}
+		fmt.Fprintln(w)
 	}
 	if showSummary && !sum.Empty() {
 		fmt.Fprintln(w, accent.Render("Summary"))
@@ -460,6 +480,9 @@ func printResults(w io.Writer, th theme.Theme, plan app.Plan, rs []engine.Result
 			}
 		} else if r.Snippet != "" {
 			fmt.Fprintln(w, indent(wrap.Render(r.Snippet), "    "))
+		}
+		for _, d := range r.Details {
+			fmt.Fprintf(w, "    %s %s\n", muted.Render(d.Label+":"), plain.Render(truncate(d.Value, width-16)))
 		}
 		fmt.Fprintln(w)
 	}
