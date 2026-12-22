@@ -81,7 +81,10 @@ var providers = []Provider{
 		Method: MethodKey,
 		Fields: []Field{{Credential: "api_key", Label: "Brave Search API key", Secret: true}},
 		Docs:   "https://api.search.brave.com/app/keys",
-		Notes:  []string{"The free plan requires a card on file and is rate limited."},
+		Notes: []string{
+			"The free plan requires a card on file and is rate limited.",
+			"The same key answers a \"?\" query through Brave's Answers API ([summary] engine = \"brave\"), which needs the Answers plan on the account.",
+		},
 	},
 	{
 		Engine: "mojeek",

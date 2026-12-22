@@ -51,8 +51,9 @@ search -E                                # write the query in $EDITOR
   `o` opens the image itself.
 - **AI summaries:** end a query with `?` and it is answered above the results,
   the way Kagi's search page does it. `summary.engine` names the engine that
-  answers, so a Kagi search can be answered by Brave (Summarizer API) or
-  DuckDuckGo (instant answers) while the results below stay Kagi's; without it
+  answers, so a Kagi search can be answered by Brave (its Answers API, part of
+  the Answers plan) or DuckDuckGo (instant answers) while the results below
+  stay Kagi's; without it
   the search engine's own summary is used, if it has one. A configured
   `summary.command` — a local LLM, for example — answers when no engine can.
   Where none of them can, the `?` is ignored and the results are shown alone.

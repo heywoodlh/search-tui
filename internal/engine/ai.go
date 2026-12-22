@@ -1,18 +1,21 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 )
 
 // AI summaries. A query that ends in "?" asks for an answer to the question,
 // shown above the results the way Kagi's search page renders one. An engine
-// with a documented summary endpoint implements AISummarizer (Brave's
-// Summarizer API does); a configured summary.command answers for any engine,
-// and when neither is available the TUI shows the results alone.
+// that can answer implements AISummarizer (Brave's Answers API and
+// DuckDuckGo's instant answers do); a configured summary.command answers for
+// any engine, and when none of them can the results are shown alone.
 
-// Answer is an engine's AI summary of a question.
 // Answer kinds: an AI-generated summary, or a structured instant answer that
 // an engine looks up (DuckDuckGo's abstracts, for example).
 const (
@@ -20,6 +23,7 @@ const (
 	AnswerInstant = "instant"
 )
 
+// Answer is an engine's answer to a question.
 type Answer struct {
 	// Text is the summary, in Markdown-ish plain text.
 	Text string
@@ -42,8 +46,13 @@ type AISummarizer interface {
 
 // ---------------------------------------------------------------- Brave
 
-// Summarize asks Brave's Summarizer API, which is an add-on to the Search API
-// subscription.
+// braveAnswersAPI is Brave's OpenAI-compatible Answers endpoint. It replaced
+// the Summarizer endpoint, which their API no longer documents.
+const braveAnswersAPI = "https://api.search.brave.com/res/v1/chat/completions"
+
+// Summarize asks Brave's Answers API for a cited answer. It needs an API key
+// from the Answers plan; without one this returns nothing and the caller falls
+// back to a local summary.command or to the results alone.
 func (b *Brave) Summarize(ctx context.Context, q Query, _ []Result) (*Answer, error) {
 	key, err := b.cfg.Secret(ctx, "api_key")
 	if err != nil {
@@ -52,46 +61,68 @@ func (b *Brave) Summarize(ctx context.Context, q Query, _ []Result) (*Answer, er
 	if key == "" || strings.TrimSpace(q.Text) == "" {
 		return nil, nil
 	}
-	v := url.Values{"key": {key}, "q": {q.Text}, "summary": {"1"}, "count": {"10"}}
-	endpoint := b.summarizeURL
-	if endpoint == "" {
-		endpoint = "https://api.search.brave.com/res/v1/summarizer/search"
-	}
-	var resp struct {
-		Status  string `json:"status"`
-		Title   string `json:"title"`
-		Summary []struct {
-			Type string `json:"type"`
-			Data string `json:"data"`
-		} `json:"summary"`
-		Summarizer struct {
-			Summary []struct {
-				Type string `json:"type"`
-				Data string `json:"data"`
-			} `json:"summary"`
-		} `json:"summarizer"`
-	}
-	if err := b.client.JSON(ctx, Request{
-		URL:     endpoint + "?" + v.Encode(),
-		Headers: b.headers(map[string]string{"X-Subscription-Token": key}),
-	}, &resp); err != nil {
+	payload, err := json.Marshal(map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": q.Text}},
+		"model":    "brave",
+		// The endpoint streams server-sent events unless this is false.
+		"stream": false,
+	})
+	if err != nil {
 		return nil, err
 	}
-	parts := resp.Summary
-	if len(parts) == 0 {
-		parts = resp.Summarizer.Summary
+	endpoint := b.summarizeURL
+	if endpoint == "" {
+		endpoint = braveAnswersAPI
+	}
+	body, _, err := b.client.Do(ctx, Request{
+		Method: http.MethodPost,
+		URL:    endpoint,
+		Body:   bytes.NewReader(payload),
+		Headers: b.headers(map[string]string{
+			"X-Subscription-Token": key,
+			"Content-Type":         "application/json",
+			"Accept":               "application/json",
+		}),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Model   string `json:"model"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			Delta struct {
+				Content string `json:"content"`
+			} `json:"delta"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+		Error *struct {
+			Detail string `json:"detail"`
+			Code   string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("decode brave answer: %w", err)
+	}
+	if resp.Error != nil && resp.Error.Detail != "" {
+		return nil, fmt.Errorf("brave answers: %s", resp.Error.Detail)
 	}
 	var sb strings.Builder
-	for _, p := range parts {
-		if p.Type == "token" || p.Type == "" {
-			sb.WriteString(p.Data)
-		}
+	for _, c := range resp.Choices {
+		sb.WriteString(c.Message.Content)
+		sb.WriteString(c.Delta.Content) // the streaming shape, in case
 	}
 	text := strings.TrimSpace(sb.String())
 	if text == "" {
 		return nil, nil
 	}
-	return &Answer{Text: CleanText(text), Engine: b.name, Model: resp.Title}, nil
+	ans := &Answer{Text: CleanText(text), Engine: b.name, Kind: AnswerAI}
+	if resp.Model != "" {
+		ans.Model = resp.Model
+	}
+	return ans, nil
 }
 
 // ------------------------------------------------------------- DuckDuckGo
@@ -120,14 +151,11 @@ func (d *DuckDuckGo) Summarize(ctx context.Context, q Query, _ []Result) (*Answe
 		"t":             {"search-tui"},
 	}
 	var resp struct {
-		AbstractText   string `json:"AbstractText"`
-		AbstractURL    string `json:"AbstractURL"`
-		AbstractSource string `json:"AbstractSource"`
-		Answer         string `json:"Answer"`
-		AnswerType     string `json:"AnswerType"`
-		Definition     string `json:"Definition"`
-		DefinitionURL  string `json:"DefinitionURL"`
-		Heading        string `json:"Heading"`
+		AbstractText  string `json:"AbstractText"`
+		AbstractURL   string `json:"AbstractURL"`
+		Answer        string `json:"Answer"`
+		Definition    string `json:"Definition"`
+		DefinitionURL string `json:"DefinitionURL"`
 	}
 	if err := d.client.JSON(ctx, Request{URL: endpoint + "?" + v.Encode(), Headers: d.headers(nil)}, &resp); err != nil {
 		return nil, err

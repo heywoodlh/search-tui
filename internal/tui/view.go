@@ -715,7 +715,7 @@ func (m *Model) refreshHelp() {
 		"enter search · esc normal mode · ↑/↓ history · ctrl+w delete word",
 		"typing ! opens a dropdown of matching bangs (↑/↓, tab or enter completes) · tab opens the engine picker · ctrl+e compose in $EDITOR",
 		"a query ending in ? asks for an answer above the results",
-		"the engine that answers is [summary] engine (brave, duckduckgo); unset uses the search engine's own",
+		"the engine that answers is [summary] engine (brave: Answers plan, duckduckgo: no key); unset uses the search engine's own",
 		"a local summary.command answers when no engine can · the results stay the ones you searched for")
 	section("search", "Engine picker",
 		"↑/↓, j/k or tab/shift+tab move · enter select · letter jumps · esc close",

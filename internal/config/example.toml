@@ -25,8 +25,9 @@ clipboard = "auto"                # auto | osc52 | tmux | command | none
 enabled = true
 sentences = 3
 # Optional: the engine that answers a "?" query, whatever engine the search
-# used. Only engines with a summary or answer API can do this: brave (its
-# Summarizer API, needs api_key) and duckduckgo (instant answers, no key).
+# used. Only engines with an answer API can do this: brave (its Answers API,
+# needs api_key from :login brave and the Answers plan) and duckduckgo
+# (instant answers, no key and nothing to log in for).
 # Leave it unset to use the search engine's own summary, if it has one.
 # engine = "brave"
 # Optional: pipe results to a local model for an abstractive summary. It also
