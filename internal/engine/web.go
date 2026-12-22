@@ -367,10 +367,9 @@ const kagiHint = "set [engines.kagi] api_key to a Kagi Search API key (kagi.com/
 // a session token (from the "Session Link" in Kagi's account settings).
 type Kagi struct {
 	base
-	// apiURL, htmlURL and summarizeURL override endpoints in tests.
-	apiURL       string
-	htmlURL      string
-	summarizeURL string
+	// apiURL and htmlURL override endpoints in tests.
+	apiURL  string
+	htmlURL string
 }
 
 func (k *Kagi) SearchURL(q Query) string {
@@ -430,7 +429,8 @@ func (k *Kagi) Search(ctx context.Context, q Query) ([]Result, error) {
 
 // html scrapes the no-JS interface with a Session Link token. Kagi fronts it
 // with a bot challenge, so a rejected token or a challenge page is reported as
-// an authentication problem rather than "no results".
+// an authentication problem rather than "no results" — and a challenge also
+// carries the URL it redirected to, so the user can open it and clear it.
 func (k *Kagi) html(ctx context.Context, q Query, tok string) ([]Result, error) {
 	v := url.Values{"q": {q.Text}}
 	if p := pageOf(q); p > 1 {
@@ -440,15 +440,14 @@ func (k *Kagi) html(ctx context.Context, q Query, tok string) ([]Result, error) 
 	if endpoint == "" {
 		endpoint = "https://kagi.com/html/search"
 	}
-	doc, err := k.client.Doc(ctx, Request{
-		URL: endpoint + "?" + v.Encode(),
-		Headers: k.headers(map[string]string{
-			"Cookie": "kagi_session=" + tok,
-			// The official browser extension authenticates with this header
-			// instead of a cookie; sending both covers both front ends.
-			"X-Kagi-Authorization": tok,
-		}),
+	body, _, final, err := k.client.DoFinal(ctx, Request{
+		URL:     endpoint + "?" + v.Encode(),
+		Headers: k.kagiHeaders(tok),
 	})
+	if err != nil {
+		return nil, err
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
 	if err != nil {
 		return nil, err
 	}
@@ -460,13 +459,24 @@ func (k *Kagi) html(ctx context.Context, q Query, tok string) ([]Result, error) 
 		if href == "" || title == "" || !strings.HasPrefix(href, "http") {
 			return
 		}
-		snip := CleanText(s.Find(".__sri-desc, .__sri-body").First().Text())
-		rs = append(rs, Result{Title: title, URL: href, Snippet: snip, Engine: k.name})
+		// The "Summarize" affordance lives inside the description; drop it so
+		// it does not end up in the snippet.
+		snip := s.Find(".__sri-desc, .__sri-body").First().Clone()
+		snip.Find(".summarize-link, ._0_summarize_page, script, style").Remove()
+		rs = append(rs, Result{Title: title, URL: href, Snippet: CleanText(snip.Text()), Engine: k.name})
 	})
 	if len(rs) == 0 {
 		page := strings.ToLower(doc.Find("title").Text() + doc.Text())
-		if strings.Contains(page, "turnstile") || strings.Contains(page, "captcha") || strings.Contains(page, "challenge") {
-			return nil, &AuthError{Engine: "kagi", Hint: "Kagi put a bot challenge in front of the HTML interface, so a Session Link cannot be used from this network; set api_key to a Search API key (kagi.com/settings/api, billed per query) or search in a browser"}
+		if isChallengePage(page) {
+			u := ""
+			if final != nil {
+				u = final.String()
+			}
+			return nil, &ChallengeError{
+				Engine: "kagi",
+				URL:    u,
+				Hint:   "open the challenge in a browser, solve it, then retry",
+			}
 		}
 		if strings.Contains(page, "sign in") || strings.Contains(page, "login") || strings.Contains(page, "welcome") {
 			return nil, &AuthError{Engine: "kagi", Hint: "the Session Link token was rejected; copy a fresh one from kagi.com/settings → Account (signing in again invalidates the old link)"}
@@ -474,6 +484,25 @@ func (k *Kagi) html(ctx context.Context, q Query, tok string) ([]Result, error) 
 		return nil, errors.New("kagi returned no parseable results (is the session token valid?)")
 	}
 	return trimResults(rs, limitOf(q, 20)), nil
+}
+
+// kagiHeaders authenticates both of Kagi's front ends with one token: the
+// browser session cookie and the extension's authorization header.
+func (k *Kagi) kagiHeaders(tok string) map[string]string {
+	return k.headers(map[string]string{
+		"Cookie":               "kagi_session=" + tok,
+		"X-Kagi-Authorization": tok,
+	})
+}
+
+// isChallengePage reports a bot challenge or CAPTCHA interstitial.
+func isChallengePage(text string) bool {
+	for _, s := range []string{"turnstile", "captcha", "challenge", "verify you are human", "are you a robot"} {
+		if strings.Contains(text, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // isSessionLink reports whether a credential is a Session Link URL (rather
@@ -606,6 +635,8 @@ func (k *Kagi) api(ctx context.Context, q Query, key string) ([]Result, error) {
 type Brave struct {
 	base
 	safe string
+	// summarizeURL overrides the summarizer endpoint in tests.
+	summarizeURL string
 }
 
 func (b *Brave) SearchURL(q Query) string {

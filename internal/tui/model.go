@@ -107,8 +107,13 @@ type Model struct {
 	bangMenu bangMenu
 	// answer is the engine's AI summary for a query ending in "?".
 	answer *engine.Answer
-	// thumbs caches downloaded image previews by URL (bounded).
-	thumbs map[string][]byte
+	// thumbs caches downloaded image previews by URL (bounded); thumbOrder
+	// records insertion order so the oldest entry is evicted first.
+	thumbs     map[string][]byte
+	thumbOrder []string
+	// challenge is a bot-challenge URL the engine was redirected to; O opens
+	// it so a human can clear it.
+	challenge string
 }
 
 // findState is the "/" search over what is on screen.
@@ -150,7 +155,7 @@ func Run(a *app.App, query string, opts app.PlanOptions) error {
 func New(a *app.App, query string, opts app.PlanOptions) *Model {
 	km, unknown := newKeyMap(a.Cfg.Keys)
 	ti := textinput.New()
-	ti.Placeholder = "Search… (!bangs: !w !gh !ghc !so · tab: engines)"
+	ti.Placeholder = "Search… (type ! for engines, ? for help)"
 	ti.Prompt = ""
 	ti.CharLimit = 2048
 	ti.SetValue(query)
@@ -340,6 +345,7 @@ func (m *Model) search(text string) tea.Cmd {
 	m.previousPlan = m.plan
 	m.plan = plan
 	m.answer = nil
+	m.challenge = ""
 	m.find.term, m.find.hits, m.find.idx = "", nil, 0
 	m.mode = modeNormal
 	m.input.Blur()
@@ -526,12 +532,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case thumbMsg:
-		if len(m.thumbs) >= 8 {
-			m.thumbs = map[string][]byte{}
-		}
 		// A nil value marks a URL whose download failed, so the preview does
-		// not ask for it again.
+		// not ask for it again. The cache is bounded, oldest first: a page of
+		// image results would otherwise evict what is on screen.
+		const thumbCacheMax = 64
+		if _, seen := m.thumbs[msg.url]; !seen {
+			m.thumbOrder = append(m.thumbOrder, msg.url)
+			for len(m.thumbOrder) > thumbCacheMax {
+				delete(m.thumbs, m.thumbOrder[0])
+				m.thumbOrder = m.thumbOrder[1:]
+			}
+		}
 		m.thumbs[msg.url] = msg.data
+		if m.plan.Query.Kind == engine.KindImages {
+			m.items = nil // the list draws thumbnails
+		}
 		m.refreshDetail()
 		return m, nil
 
@@ -575,11 +590,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshDetail()
 		m.recordNav(msg.text, msg.plan, msg.results)
 		var cmds []tea.Cmd
+		if msg.plan.Challenge != "" {
+			// Surface the link: O opens it so a human can clear the challenge,
+			// and the line keeps it visible (r re-runs the search after).
+			m.challenge = msg.plan.Challenge
+			m.err = fmt.Errorf("bot challenge: %s — O opens it, then r retries", truncate(msg.plan.Challenge, 80))
+		}
 		if msg.plan.Notice != "" {
 			cmds = append(cmds, m.setFlash(msg.plan.Notice))
 		}
 		if msg.plan.Lucky && len(msg.results) > 0 {
 			cmds = append(cmds, m.openURL(msg.results[0].URL))
+		}
+		if msg.plan.Query.Kind == engine.KindImages {
+			cmds = append(cmds, m.prefetchThumbs()...)
 		}
 		if msg.plan.Query.Question {
 			cmds = append(cmds, m.fetchAnswer(msg.plan, msg.results))
@@ -892,6 +916,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return m.openURL(r.URL)
 		}
 	case k.is(key, ActOpenSearchPage):
+		if m.challenge != "" {
+			u := m.challenge
+			m.challenge = ""
+			return m.openURL(u)
+		}
 		if hasResult && r.Image != nil && r.Image.Source != "" {
 			return m.openURL(r.Image.Source)
 		}
@@ -953,14 +982,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case k.is(key, ActImages):
 		return m.imagesCmd()
-	case k.is(key, ActNextChannel):
-		return m.cycleChannel(1)
-	case k.is(key, ActPrevChannel):
-		return m.cycleChannel(-1)
-	case k.is(key, ActNextSource):
-		return m.cycleSource(1)
-	case k.is(key, ActPrevSource):
-		return m.cycleSource(-1)
+	case k.is(key, ActNixNext):
+		return m.nixNext()
 	case k.is(key, ActNextPage):
 		if m.plan.Engine != nil {
 			m.opts.Page = m.plan.Query.Page + 1

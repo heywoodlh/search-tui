@@ -33,14 +33,11 @@ const (
 	ActSummarizePage  Action = "summarize_page"
 	ActNextPage       Action = "next_page"
 	ActPrevPage       Action = "prev_page"
-	ActFind           Action = "find"         // search the current view's contents
-	ActFindNext       Action = "find_next"    // next match of the last / search
-	ActFindPrev       Action = "find_prev"    // previous match
-	ActImages         Action = "images"       // search images for the query
-	ActNextChannel    Action = "next_channel" // nix channel forward
-	ActPrevChannel    Action = "prev_channel" // nix channel back
-	ActNextSource     Action = "next_source"  // option source forward
-	ActPrevSource     Action = "prev_source"  // option source back
+	ActFind           Action = "find"      // search the current view's contents
+	ActFindNext       Action = "find_next" // next match of the last / search
+	ActFindPrev       Action = "find_prev" // previous match
+	ActImages         Action = "images"    // search images for the query
+	ActNixNext        Action = "nix_next"  // next nix channel / configuration source
 	ActHistoryBack    Action = "history_back"
 	ActHistoryForward Action = "history_forward"
 	ActNextEngine     Action = "next_engine"
@@ -105,14 +102,11 @@ var actionDefs = []actionDef{
 	{ActFindNext, []string{"n"}, "next / match (with a / search, n pages instead)", ""},
 	{ActFindPrev, []string{"N"}, "previous / match (with a / search, N pages instead)", ""},
 	{ActImages, []string{"I"}, "search images for the query (toggle back to web)", "images"},
-	{ActNextChannel, []string{"]"}, "next nix channel", "channel"},
-	{ActPrevChannel, []string{"["}, "previous nix channel", ""},
-	{ActNextSource, []string{"}"}, "next option source (nixos/home-manager/nix-darwin)", ""},
-	{ActPrevSource, []string{"{"}, "previous option source", ""},
+	{ActNixNext, []string{"shift+tab"}, "next nix channel (packages) or configuration source (options)", "next"},
 	{ActHistoryBack, []string{"H"}, "go back in search history", ""},
 	{ActHistoryForward, []string{"L"}, "go forward in search history", ""},
 	{ActNextEngine, []string{"tab"}, "engine picker (press again to move down)", "engines"},
-	{ActPrevEngine, []string{"shift+tab"}, "engine picker (move up)", ""},
+	{ActPrevEngine, nil, "engine picker (move up)", ""},
 	{ActCycleType, nil, "cycle search type (:type web|code|repos|issues|packages|options|images)", "type"},
 	{ActRefresh, []string{"r", "ctrl+r"}, "re-run search", ""},
 	{ActCommand, []string{":"}, "command line (:help commands)", ""},

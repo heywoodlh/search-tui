@@ -153,6 +153,26 @@ func (e *AuthError) Error() string {
 	return fmt.Sprintf("%s requires credentials: %s", e.Engine, e.Hint)
 }
 
+// ChallengeError reports a bot challenge (a CAPTCHA or an interstitial) that
+// only a human in a browser can pass. URL is where the provider sent the
+// request, so the user can open it and clear the challenge.
+type ChallengeError struct {
+	Engine string
+	URL    string
+	Hint   string
+}
+
+func (e *ChallengeError) Error() string {
+	msg := e.Engine + " served a bot challenge"
+	if e.Hint != "" {
+		msg += " (" + e.Hint + ")"
+	}
+	if e.URL != "" {
+		msg += "; solve it in a browser at " + e.URL
+	}
+	return msg
+}
+
 // Info describes an engine for listings.
 type Info struct {
 	Name        string
@@ -258,10 +278,14 @@ func (r *Registry) Resolve(name string, kind Kind) (Engine, Kind, error) {
 		name = r.cfg.DefaultEngine
 		switch kind {
 		case KindPackages, KindOptions, KindImages:
-			// These kinds belong to one engine each; the configured default
-			// engine (often a paid web search) does not serve them.
-			if def := r.defaultEngineFor(kind); def != "" {
-				name = def
+			// The nix kinds belong to one engine each, and the configured
+			// default engine (often a paid web search) does not serve them.
+			// Images are different: many web engines do, so keep the default
+			// when it can and fall back to the images engine when it cannot.
+			if e, ok := r.Get(name); !ok || !e.Supports(kind) {
+				if def := r.defaultEngineFor(kind); def != "" {
+					name = def
+				}
 			}
 		case KindCode, KindRepos, KindIssues:
 			if e, ok := r.Get(name); !ok || !e.Supports(kind) {
@@ -296,7 +320,7 @@ func (r *Registry) defaultEngineFor(kind Kind) string {
 	case KindPackages:
 		names = []string{"nixpkgs"}
 	case KindOptions:
-		names = []string{"nixopts"}
+		names = []string{"nixpkgs:configuration"}
 	case KindImages:
 		names = []string{"bing", "duckduckgo", "google", "brave", "kagi", "searxng"}
 	case KindCode, KindRepos, KindIssues:

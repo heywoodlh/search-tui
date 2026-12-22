@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 func testModel(t *testing.T) *Model {
 	t.Helper()
+	t.Setenv("SEARCH_TUI_AUTH", filepath.Join(t.TempDir(), "auth.json"))
 	a, err := app.New(config.Default())
 	if err != nil {
 		t.Fatal(err)

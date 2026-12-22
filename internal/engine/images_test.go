@@ -165,7 +165,7 @@ func TestResolveKindsRouteToTheirEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for kind, want := range map[Kind]string{KindPackages: "nixpkgs", KindOptions: "nixopts"} {
+	for kind, want := range map[Kind]string{KindPackages: "nixpkgs", KindOptions: "nixpkgs:configuration"} {
 		e, k, err := reg.Resolve("", kind)
 		if err != nil {
 			t.Fatalf("%s: %v", kind, err)
@@ -180,5 +180,64 @@ func TestResolveKindsRouteToTheirEngine(t *testing.T) {
 	}
 	if e.Name() != "nixpkgs" {
 		t.Errorf("a web engine asked for packages should fall through to nixpkgs, got %s", e.Name())
+	}
+}
+
+// TestKagiImagesFromHTML covers image search with a Session Link token, which
+// goes through the server-rendered images page instead of the Search API.
+func TestKagiImagesFromHTML(t *testing.T) {
+	html := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/images" {
+			t.Errorf("path = %q, want /images", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("q"); got != "red panda" {
+			t.Errorf("q = %q", got)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body>
+			<div class="item _0_image_item" data-content_url="https://cdn.example/panda.jpg"
+				data-host_url="https://example.org/panda" data-title="Red panda"
+				data-width="1600" data-height="1067">
+				<img class="_0_img_src" src="https://p.kagi.com/proxy/images?c=sig">
+			</div>
+			<div class="item _0_image_item" data-content_url="https://cdn.example/cub.png"
+				data-host_url="https://example.org/cub" data-title="Panda cub"
+				data-width="800" data-height="600">
+				<img class="_0_img_src" src="https://p.kagi.com/proxy/images?c=sig2">
+			</div></body></html>`))
+	}))
+	defer html.Close()
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("a session-only engine should not call the Search API")
+	}))
+	defer api.Close()
+
+	k := newKagiEngine(t, &config.Engine{Token: "session-token"}, api.URL, html.URL)
+	rs, err := k.Search(context.Background(), Query{Text: "red panda", Kind: KindImages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 2 {
+		t.Fatalf("results = %d, want 2: %+v", len(rs), rs)
+	}
+	first := rs[0]
+	if first.Image == nil {
+		t.Fatal("no image on the first result")
+	}
+	if first.Image.Full != "https://cdn.example/panda.jpg" {
+		t.Errorf("full = %q", first.Image.Full)
+	}
+	if first.Image.Thumb != "https://p.kagi.com/proxy/images?c=sig" {
+		t.Errorf("thumb = %q", first.Image.Thumb)
+	}
+	if first.Image.Width != 1600 || first.Image.Height != 1067 {
+		t.Errorf("size = %dx%d", first.Image.Width, first.Image.Height)
+	}
+	if first.Image.Source != "https://example.org/panda" {
+		t.Errorf("source = %q", first.Image.Source)
+	}
+	if first.Title != "Red panda" {
+		t.Errorf("title = %q", first.Title)
 	}
 }

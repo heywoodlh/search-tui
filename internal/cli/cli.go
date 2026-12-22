@@ -486,6 +486,11 @@ func printResults(w io.Writer, th theme.Theme, plan app.Plan, rs []engine.Result
 		}
 		fmt.Fprintln(w)
 	}
+	if plan.Challenge != "" {
+		fmt.Fprintln(w, muted.Render("bot challenge: "+plan.Challenge))
+		fmt.Fprintln(w, muted.Render("open that URL in a browser to clear the challenge, then run the search again"))
+		fmt.Fprintln(w)
+	}
 	fmt.Fprintln(w, muted.Render(fmt.Sprintf("%s · %s · page %d · %s", plan.Engine.Name(), plan.Query.Kind, plan.Query.Page, plan.Engine.SearchURL(plan.Query))))
 }
 

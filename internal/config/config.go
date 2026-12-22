@@ -328,8 +328,9 @@ func (c *Config) EngineConfig(name string) *Engine {
 	return e
 }
 
-// Secret resolves a credential from its literal value, environment variable,
-// file, or command (in that order). Results are cached per engine.
+// Secret resolves a credential. A literal value in the config wins, then a
+// credential saved by :login, then the environment, file or command
+// resolvers; results are cached per engine.
 func (e *Engine) Secret(ctx context.Context, name string) (string, error) {
 	if e == nil {
 		return "", nil
@@ -350,14 +351,19 @@ func (e *Engine) Secret(ctx context.Context, name string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown credential %q", name)
 	}
-	v, err := resolveSecret(ctx, lit, env, file, cmd)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", name, err)
+	v := lit
+	if v == "" {
+		// A credential saved by :login is a newer explicit choice than the
+		// config's resolvers, so it is consulted before them: a stale
+		// token_file would otherwise shadow the login the user just ran.
+		v = Credential(e.key, name)
 	}
 	if v == "" {
-		// Credentials saved by :login are the last resort, so an explicit
-		// config value always wins over the central auth file.
-		v = Credential(e.key, name)
+		var err error
+		v, err = resolveSecret(ctx, "", env, file, cmd)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", name, err)
+		}
 	}
 	e.secrets.Store(name, v)
 	return v, nil

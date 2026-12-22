@@ -51,11 +51,10 @@ Queries can be piped in: echo "zig allocators" | search -m
     y / Y / M         copy URL / snippet or code / Markdown link
     e / E             result (page or code file) / all results in $EDITOR
     s                 summarise the page (automatic when details open)
-    n N ] [           next / previous page
-    tab shift+tab     engine picker (j k ↑ ↓ tab move, letters jump)
+    n N p             next / previous page
+    tab               engine picker (j k ↑ ↓ move, letters jump)
     I                 image search for the query (again for web results)
-    ] / [             next/previous nix channel
-    } / {             next/previous option source (NixOS, Home Manager, nix-darwin)
+    shift+tab         next nix channel (packages) or configuration source (options)
     ctrl+e c          compose the query in $EDITOR
     r                 re-run           ?  help
     q                 close the pane (quit if it is the last)

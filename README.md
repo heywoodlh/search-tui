@@ -26,8 +26,8 @@ search -E                                # write the query in $EDITOR
   output for scripts.
 - **Engines:** DuckDuckGo (the default, no key needed), Google, Bing, Kagi,
   Brave, Mojeek, SearXNG, Wikipedia, Stack Overflow, Hacker News, GitHub,
-  GitLab, Sourcegraph, Codeberg/Gitea/Forgejo, nixpkgs packages and
-  NixOS/Home Manager/nix-darwin options. You can add custom URL, JSON-API or
+  GitLab, Sourcegraph, Codeberg/Gitea/Forgejo, `nixpkgs` (packages) and
+  `nixpkgs:configuration` (NixOS/Home Manager/nix-darwin options). You can add custom URL, JSON-API or
   HTML-scraping engines. If a web search fails, a fallback engine is tried.
 - **Bangs:** `!g`, `!ddg`, `!b`, `!k`, `!w`, `!so`, `!gh`, `!ghc` (GitHub
   code), `!sg` and so on. URL bangs (`!yt`, `!aw`, `!nix`, `!hm`, `!mdn` and
@@ -42,17 +42,18 @@ search -E                                # write the query in $EDITOR
   options, straight from the index behind `search.nixos.org`. The selected
   result expands in place with the details the site shows — version, license,
   homepage, platforms, maintainers and an install command, or an option's
-  type, default, example and the file that declares it. `]`/`[` switch the
-  channel and `{`/`}` switch the option source, like the selectors on the
-  site.
+  type, default, example and the file that declares it. `shift+tab` steps
+  through the channels of a package search and the option sources of a
+  configuration search, like the selectors on the site.
 - **Image search:** `I` turns the current query into an image search (and back
-  again). Results carry the picture's size, format and the page it came from;
-  opening one shows a half-block preview drawn in the terminal, and `o` opens
-  the image itself.
-- **AI summaries:** end a query with `?` and an engine with an AI summary
-  (Kagi, Brave) answers it above the results, the way Kagi's search page
-  does. A configured `summary.command` — a local LLM, for example — answers
-  for any engine. Where neither is available the `?` is ignored and the
+  again). Every result is a thumbnail drawn in the terminal beside its size,
+  format and source page; the selected one opens full size in the details, and
+  `o` opens the image itself.
+- **AI summaries:** end a query with `?` and it is answered above the results,
+  the way Kagi's search page does it. Brave answers from its Summarizer API; a
+  configured `summary.command` — a local LLM, for example — answers for any
+  engine, Kagi included (Kagi's own summary is a page feature with no API, so
+  it cannot be fetched). Where neither is available the `?` is ignored and the
   results are shown alone.
 - **Page summaries on your device:** opening a web result's details fetches
   that page, extracts readable text and summarises it. It uses no model and no
@@ -218,8 +219,7 @@ result numbers fail rather than printing an empty value.
 | `E` | open all results as Markdown in `$EDITOR` |
 | `n`/`p` | next/previous results page (`N` also goes back) |
 | `I` | image search for the query (press again for web results) |
-| `]`/`[` | next/previous nix channel (packages and options) |
-| `}`/`{` | next/previous option source: NixOS, Home Manager, nix-darwin |
+| `shift+tab` | next nix channel (packages) or configuration source (options) |
 | `H` / `L` | search history: back / forward (results are restored, not re-fetched) |
 | `tab` / `shift+tab` | engine picker dropdown (see below) |
 | `ctrl+e`, `c` | compose the query in `$EDITOR` |
@@ -407,15 +407,21 @@ required, and `tab` completes provider names.
 
 `:help login` shows the same list, with the notes below, inside the TUI.
 
+A credential saved by `:login` is preferred over a `token_file`, `*_env` or
+`*_command` in the config (a literal value in the config still wins), so signing
+in again takes effect immediately even if the config points at an old file.
+
 - **Kagi** — accepts either credential and detects which one you pasted:
   - a **Session Link** (`Settings → Account`) uses your existing Kagi plan,
     costs nothing extra, and is the way to search with a subscription instead
     of paying for the API. It is unofficial — Kagi documents Session Links for
     private browser sessions, not for machine access — and it reads the no-JS
     HTML interface, so a markup change or a bot challenge can break it. Kagi
-    puts a Turnstile challenge in front of that interface on some networks; the
-    login says so when its check is challenged, and the first search reports
-    the same thing.
+    puts a Turnstile challenge in front of that interface on some networks; when
+    a search is redirected into one, the error carries the challenge URL (`O`
+    opens it in the TUI, and the CLI prints it) so it can be cleared in a
+    browser. Note that a challenge is per client, so a solved browser session
+    does not always unblock the app — an API key always works.
   - an **API key** (`kagi.com/settings/api`) uses the official v1 Search API
     and is billed separately at ~$12 per 1,000 requests.
   `:login kagi` probes the API first, so a key is recognised immediately; a

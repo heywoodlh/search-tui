@@ -250,6 +250,18 @@ func (m *Model) fetchThumb(u string) tea.Cmd {
 
 // ------------------------------------------------------- channels/sources
 
+// nixNext is the shift+tab action: the next channel for package searches, the
+// next configuration source for option searches.
+func (m *Model) nixNext() tea.Cmd {
+	switch m.plan.Query.Kind {
+	case engine.KindPackages:
+		return m.cycleChannel(1)
+	case engine.KindOptions:
+		return m.cycleSource(1)
+	}
+	return m.setFlash("shift+tab cycles channels or configuration sources in nix searches (:type packages / :type options)")
+}
+
 // cycleChannel moves to the next (or previous) nix channel and re-runs the
 // search, the way the channel selector on search.nixos.org does.
 func (m *Model) cycleChannel(d int) tea.Cmd {

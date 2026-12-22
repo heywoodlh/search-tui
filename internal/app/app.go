@@ -87,6 +87,9 @@ type Plan struct {
 	// engine produced the results, so paging re-tries that engine instead of
 	// silently switching the pane to the fallback.
 	FallbackFrom string
+	// Challenge is the URL of a bot challenge the engine was redirected to,
+	// so the UI can offer to open it.
+	Challenge string
 }
 
 // PlanOptions are explicit user selections that bangs may override.
@@ -177,6 +180,12 @@ func (a *App) Search(ctx context.Context, p *Plan) ([]engine.Result, error) {
 		return nil, fmt.Errorf("empty query")
 	}
 	rs, err := p.Engine.Search(ctx, p.Query)
+	if err != nil {
+		var ce *engine.ChallengeError
+		if errors.As(err, &ce) {
+			p.Challenge = ce.URL
+		}
+	}
 	if err == nil || p.Query.Kind != engine.KindWeb || ctx.Err() != nil {
 		return sanitized(rs), err
 	}
@@ -192,7 +201,11 @@ func (a *App) Search(ctx context.Context, p *Plan) ([]engine.Result, error) {
 	if err2 != nil {
 		return rs, err
 	}
-	p.Notice = fmt.Sprintf("%s failed (%v); showing %s results", p.Engine.Name(), err, fb.Name())
+	notice := fmt.Sprintf("%s failed (%v); showing %s results", p.Engine.Name(), err, fb.Name())
+	if p.Challenge != "" {
+		notice = fmt.Sprintf("%s needs a bot challenge solved; showing %s results", p.Engine.Name(), fb.Name())
+	}
+	p.Notice = notice
 	p.FallbackFrom = p.Engine.Name()
 	p.Engine = fb
 	return sanitized(rs2), nil

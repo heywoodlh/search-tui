@@ -133,9 +133,9 @@ var builtins = []builtin{
 		},
 	},
 	{
-		info: Info{Name: "nixopts", Description: "NixOS / Home Manager / nix-darwin options (search.nixos.org)", Bangs: []string{"no", "nixopt", "nixopts"}, Kinds: []Kind{KindOptions}},
+		info: Info{Name: "nixpkgs:configuration", Description: "NixOS / Home Manager / nix-darwin options (search.nixos.org)", Bangs: []string{"no", "nixopt", "nixopts", "nixconf"}, Kinds: []Kind{KindOptions}},
 		make: func(c *Client, ec *config.Engine) Engine {
-			return &NixOptions{base: mk("nixopts", c, ec, KindOptions)}
+			return &NixOptions{base: mk("nixpkgs:configuration", c, ec, KindOptions)}
 		},
 	},
 }

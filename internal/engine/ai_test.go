@@ -2,75 +2,67 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/heywoodlh/search-tui/internal/config"
 )
 
-// TestKagiSummarize checks the Summarizer API request: the best result is
-// summarised and the answer comes back cleaned.
-func TestKagiSummarize(t *testing.T) {
-	var body map[string]any
+// TestBraveSummarize checks the Summarizer API request and that the streamed
+// answer is assembled into one answer.
+func TestBraveSummarize(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Errorf("method = %s", r.Method)
+		if got := r.Header.Get("X-Subscription-Token"); got != "brave-key" {
+			t.Errorf("X-Subscription-Token = %q", got)
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer secret-key" {
-			t.Errorf("Authorization = %q", got)
+		if got := r.URL.Query().Get("q"); got != "who is linus torvalds" {
+			t.Errorf("q = %q", got)
 		}
-		raw, _ := io.ReadAll(r.Body)
-		if err := json.Unmarshal(raw, &body); err != nil {
-			t.Fatalf("body is not JSON: %v", err)
+		if got := r.URL.Query().Get("summary"); got != "1" {
+			t.Errorf("summary = %q, want 1", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"data":{"output":"<b>Linus Torvalds</b> created Linux.","engine":"cecil"}}`)
+		_, _ = io.WriteString(w, `{"status":"complete","title":"Linus Torvalds","summary":[
+			{"type":"token","data":"Linus "},{"type":"token","data":"Torvalds created Linux."}]}`)
 	}))
 	defer srv.Close()
 
-	k := newKagiEngine(t, &config.Engine{APIKey: "secret-key"}, "", "")
-	k.summarizeURL = srv.URL
-	rs := []Result{
-		{Title: "Linus Torvalds - Wikipedia", URL: "https://en.wikipedia.org/wiki/Linus_Torvalds"},
-		{Title: "Other", URL: "https://other.example"},
-	}
-	ans, err := k.Summarize(context.Background(), Query{Text: "who is linus torvalds", Question: true}, rs)
+	cfg, err := config.Parse("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ans == nil || !strings.Contains(ans.Text, "created Linux") {
+	b := &Brave{base: mk("brave", NewClient(cfg), &config.Engine{APIKey: "brave-key"}, KindWeb)}
+	b.summarizeURL = srv.URL
+	ans, err := b.Summarize(context.Background(), Query{Text: "who is linus torvalds", Question: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ans == nil || ans.Text != "Linus Torvalds created Linux." {
 		t.Fatalf("answer = %+v", ans)
 	}
-	if strings.Contains(ans.Text, "<b>") {
-		t.Errorf("answer still has markup: %q", ans.Text)
-	}
-	if body["url"] != "https://en.wikipedia.org/wiki/Linus_Torvalds" {
-		t.Errorf("summarised %v, want the first result", body["url"])
-	}
-	if ans.Engine != "kagi" || ans.Model != "cecil" {
+	if ans.Engine != "brave" || ans.Model != "Linus Torvalds" {
 		t.Errorf("engine/model = %q/%q", ans.Engine, ans.Model)
-	}
-	if len(ans.Sources) != 1 || ans.Sources[0] != "https://en.wikipedia.org/wiki/Linus_Torvalds" {
-		t.Errorf("sources = %v", ans.Sources)
 	}
 }
 
-// TestKagiSummarizeWithoutKeyIsSilent keeps a Session Link setup from failing:
-// the API cannot summarise, so there is simply no answer.
-func TestKagiSummarizeWithoutKeyIsSilent(t *testing.T) {
-	k := newKagiEngine(t, &config.Engine{Token: "session-token"}, "", "")
-	ans, err := k.Summarize(context.Background(), Query{Text: "q", Question: true}, nil)
+// TestSummarizeWithoutCredentialIsSilent keeps a question from failing when
+// there is nothing to answer it with.
+func TestSummarizeWithoutCredentialIsSilent(t *testing.T) {
+	cfg, err := config.Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Brave{base: mk("brave", NewClient(cfg), &config.Engine{}, KindWeb)}
+	ans, err := b.Summarize(context.Background(), Query{Text: "q", Question: true}, nil)
 	if err != nil || ans != nil {
 		t.Fatalf("want silence, got %+v / %v", ans, err)
 	}
 }
 
-// TestEnginesWithoutAISummary confirms the interface is opt-in: a plain engine
-// does not claim to answer questions.
+// TestEnginesWithoutAISummary confirms the interface is opt-in: an engine
+// without a summary endpoint does not claim to answer questions.
 func TestEnginesWithoutAISummary(t *testing.T) {
 	cfg, err := config.Parse("")
 	if err != nil {
@@ -80,18 +72,13 @@ func TestEnginesWithoutAISummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"duckduckgo", "wikipedia", "nixpkgs"} {
+	for _, name := range []string{"duckduckgo", "wikipedia", "nixpkgs", "nixpkgs:configuration", "kagi"} {
 		e, ok := reg.Get(name)
 		if !ok {
-			t.Fatalf("%s is not registered", name)
+			continue // credential-gated engines are only registered when configured
 		}
 		if _, ok := e.(AISummarizer); ok {
 			t.Errorf("%s claims to have an AI summary", name)
-		}
-	}
-	for _, name := range []string{"kagi", "brave"} {
-		if _, ok := reg.Get(name); ok {
-			t.Logf("%s is configured and summarises", name)
 		}
 	}
 }

@@ -10,7 +10,10 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
+
+	"github.com/PuerkitoBio/goquery"
 )
 
 // Image search. Every engine that supports KindImages answers it in Search;
@@ -201,10 +204,44 @@ func parseBingImages(body string) []Result {
 		if err := json.Unmarshal([]byte(raw), &im); err != nil || im.MediaURL == "" {
 			continue
 		}
-		r := imageResult("bing", im.Title, im.MediaURL, im.ThumbURL, im.PageURL, 0, 0)
-		rs = append(rs, r)
+		// The tile shows the original size in a "nowrap" span after the JSON.
+		w, h := bingSize(rest)
+		rs = append(rs, imageResult("bing", im.Title, im.MediaURL, im.ThumbURL, im.PageURL, w, h))
 	}
 	return rs
+}
+
+// bingSize reads the "4000×2666" span that follows a Bing image tile.
+func bingSize(rest string) (int, int) {
+	i := strings.Index(rest, `class="nowrap"`)
+	if i < 0 || i > 4000 {
+		return 0, 0
+	}
+	end := strings.IndexByte(rest[i:], '<')
+	if end < 0 {
+		return 0, 0
+	}
+	text := rest[i : i+end]
+	if j := strings.Index(text, ">"); j >= 0 {
+		text = text[j+1:]
+	}
+	text = html.UnescapeString(text)
+	// "4000 x 2666" or "4000×2666": two runs of digits around a separator.
+	digits := ""
+	var w, h int
+	for _, r := range text {
+		switch {
+		case r >= '0' && r <= '9':
+			digits += string(r)
+		case digits != "" && w == 0:
+			w, _ = strconv.Atoi(digits)
+			digits = ""
+		}
+	}
+	if w > 0 && digits != "" {
+		h, _ = strconv.Atoi(digits)
+	}
+	return w, h
 }
 
 // -------------------------------------------------------------------- Google
@@ -317,7 +354,16 @@ func (k *Kagi) images(ctx context.Context, q Query) ([]Result, error) {
 		return nil, err
 	}
 	if key == "" {
-		return nil, &AuthError{Engine: "kagi", Hint: "image search needs a Kagi Search API key in api_key"}
+		// A Session Link token can search images through the no-JS images
+		// page, which is rendered server side.
+		tok, terr := k.cfg.Secret(ctx, "token")
+		if terr != nil {
+			return nil, terr
+		}
+		if tok == "" {
+			return nil, &AuthError{Engine: "kagi", Hint: "image search needs an api_key or a Session Link token"}
+		}
+		return k.htmlImages(ctx, q, kagiToken(tok))
 	}
 	payload, err := json.Marshal(map[string]any{"query": q.Text, "workflow": "images", "limit": limitOf(q, 30)})
 	if err != nil {
@@ -379,6 +425,65 @@ func (k *Kagi) images(ctx context.Context, q Query) ([]Result, error) {
 		}
 	}
 	return rs, nil
+}
+
+// htmlImages scrapes Kagi's server-rendered image page. Each tile carries the
+// real image (data-content_url), the page it came from and its size, and the
+// thumbnail is a signed proxy URL that needs no session.
+func (k *Kagi) htmlImages(ctx context.Context, q Query, tok string) ([]Result, error) {
+	endpoint := k.htmlURL
+	if endpoint == "" {
+		endpoint = "https://kagi.com/images"
+	} else {
+		// The test override points at one server; the images page lives beside
+		// the search page it stands in for.
+		endpoint = strings.TrimSuffix(endpoint, "/html/search") + "/images"
+	}
+	body, _, final, err := k.client.DoFinal(ctx, Request{
+		URL:     endpoint + "?q=" + url.QueryEscape(q.Text),
+		Headers: k.kagiHeaders(tok),
+	})
+	if err != nil {
+		return nil, err
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	var rs []Result
+	doc.Find("div._0_image_item, div.item._0_image_item").Each(func(_ int, s *goquery.Selection) {
+		full, _ := s.Attr("data-content_url")
+		title, _ := s.Attr("data-title")
+		page, _ := s.Attr("data-host_url")
+		thumb, _ := s.Find("img._0_img_src").First().Attr("src")
+		if full == "" {
+			return
+		}
+		w := atoiOr(s.AttrOr("data-width", "0"), 0)
+		h := atoiOr(s.AttrOr("data-height", "0"), 0)
+		rs = append(rs, imageResult(k.name, title, full, thumb, page, w, h))
+	})
+	if len(rs) == 0 {
+		page := strings.ToLower(doc.Find("title").Text() + doc.Text())
+		if isChallengePage(page) {
+			u := ""
+			if final != nil {
+				u = final.String()
+			}
+			return nil, &ChallengeError{Engine: "kagi", URL: u, Hint: "open the challenge in a browser, solve it, then retry"}
+		}
+		return nil, errors.New("kagi returned no parseable image results (is the session token valid?)")
+	}
+	return trimResults(rs, limitOf(q, 30)), nil
+}
+
+// atoiOr parses an integer attribute, falling back to def.
+func atoiOr(s string, def int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil {
+		return def
+	}
+	return n
 }
 
 // ------------------------------------------------------------------- SearXNG
