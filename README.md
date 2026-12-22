@@ -407,9 +407,13 @@ required, and `tab` completes provider names.
 
 `:help login` shows the same list, with the notes below, inside the TUI.
 
-A credential saved by `:login` is preferred over a `token_file`, `*_env` or
-`*_command` in the config (a literal value in the config still wins), so signing
-in again takes effect immediately even if the config points at an old file.
+A credential saved by `:login` is written to `auth.json` **and** to any
+`token_file`, `api_key_file`, `password_file` or `cx_file` the engine's config
+names, so the file is refreshed rather than left stale (a literal value in the
+config still wins, and a symlink is written through rather than replaced). A
+`*_command` cannot be rewritten; it stays as a fallback for engines without a
+saved credential. Saving to `auth.json` happens first, so a file that cannot be
+written is reported without losing the login.
 
 - **Kagi** — accepts either credential and detects which one you pasted:
   - a **Session Link** (`Settings → Account`) uses your existing Kagi plan,

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -136,20 +137,58 @@ func Lookup(name string) (Provider, bool) {
 	return Provider{}, false
 }
 
-// Save writes the provider's credentials to the auth file. The recorded method
-// is derived from the values, because one prompt can produce different kinds of
-// credential (Kagi: an API key or a Session Link token).
-func Save(p Provider, values map[string]string, account string, scopes []string) error {
+// Save writes the provider's credentials to the auth file and refreshes any
+// *_file the engine's config points at, so :login is the one place to renew a
+// credential and the file it would otherwise be shadowed by stays current. The
+// recorded method is derived from the values, because one prompt can produce
+// different kinds of credential (Kagi: an API key or a Session Link token).
+// The paths updated are returned for the "saved in ..." message.
+func Save(cfg *config.Config, p Provider, values map[string]string, account string, scopes []string) ([]string, error) {
 	a, err := config.LoadAuth()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return a.Set(p.Engine, config.AuthEntry{
+	if err := a.Set(p.Engine, config.AuthEntry{
 		Method:  MethodFor(p, values),
 		Values:  values,
 		Account: account,
 		Scopes:  scopes,
-	})
+	}); err != nil {
+		return nil, err
+	}
+	return refreshCredentialFiles(cfg, p.Engine, values)
+}
+
+// refreshCredentialFiles overwrites the credential files the config names, in
+// a stable order. The auth file is already written when this runs, so a file
+// that cannot be written is reported without losing the login.
+func refreshCredentialFiles(cfg *config.Config, engineName string, values map[string]string) ([]string, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	ec := cfg.EngineConfig(engineName)
+	if ec == nil {
+		return nil, nil
+	}
+	names := make([]string, 0, len(values))
+	for name, v := range values {
+		if v != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	var written []string
+	for _, name := range names {
+		path := ec.CredentialFile(name)
+		if path == "" {
+			continue
+		}
+		if err := config.WriteCredentialFile(path, values[name]); err != nil {
+			return written, fmt.Errorf("logged in (saved in %s), but %s could not be updated: %w", config.AuthPath(), path, err)
+		}
+		written = append(written, path)
+	}
+	return written, nil
 }
 
 // MethodFor names the credential kind stored for a provider.

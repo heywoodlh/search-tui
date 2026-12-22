@@ -862,7 +862,8 @@ func (r *Root) loginDone(msg loginDoneMsg) tea.Cmd {
 		r.focus.err = fmt.Errorf("unknown provider %q", msg.provider)
 		return nil
 	}
-	if err := login.Save(p, msg.entry.Values, msg.entry.Account, msg.entry.Scopes); err != nil {
+	files, err := login.Save(r.app.Cfg, p, msg.entry.Values, msg.entry.Account, msg.entry.Scopes)
+	if err != nil {
 		r.focus.err = err
 		return nil
 	}
@@ -877,7 +878,13 @@ func (r *Root) loginDone(msg loginDoneMsg) tea.Cmd {
 	if who == "" {
 		who = p.Engine
 	}
-	flash := fmt.Sprintf("logged in to %s (%s) · saved in %s", p.Title, who, config.AuthPath())
+	// Name the file the login refreshed; the auth file is the fallback the
+	// engine reads, and its name alone keeps the line short.
+	saved := config.AuthPath()
+	if len(files) > 0 {
+		saved = strings.Join(files, ", ") + " and auth.json"
+	}
+	flash := fmt.Sprintf("logged in to %s (%s) · saved in %s", p.Title, who, saved)
 	if msg.note != "" {
 		flash = fmt.Sprintf("logged in to %s (%s) · %s", p.Title, who, msg.note)
 	}

@@ -59,3 +59,22 @@ func TestLoginWinsOverConfigResolvers(t *testing.T) {
 		t.Errorf("token = %q, want the file", got)
 	}
 }
+
+// TestCredentialFileExpandsHome keeps "~/.config/kagi/session-token" usable as
+// the path :login writes to.
+func TestCredentialFileExpandsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	e := &Engine{TokenFile: "~/.config/kagi/session-token"}
+	want := filepath.Join(home, ".config/kagi/session-token")
+	if got := e.CredentialFile("token"); got != want {
+		t.Errorf("CredentialFile = %q, want %q", got, want)
+	}
+	if got := e.CredentialFile("api_key"); got != "" {
+		t.Errorf("an unconfigured credential should have no file, got %q", got)
+	}
+	// A file the config does not name is not written.
+	if err := WriteCredentialFile("", "x"); err != nil {
+		t.Errorf("empty path: %v", err)
+	}
+}

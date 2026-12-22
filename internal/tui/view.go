@@ -378,7 +378,7 @@ func (m *Model) viewEmpty(l layoutInfo) string {
 			"  !yt !aw !nix !hm !mdn … open in your browser",
 			"  !g !k !br search in-app once configured, else open the site",
 			"",
-			m.st.muted.Render("tab picks an engine · ctrl+e writes the query in $EDITOR · esc then ? for help"),
+			m.st.muted.Render("ctrl+e writes the query in $EDITOR · esc then ? for help (every binding and bang lives there)"),
 		}
 		for _, t := range tips {
 			lines = append(lines, "  "+ansi.Truncate(t, max(w-2, 1), "…"))
@@ -756,7 +756,8 @@ func (m *Model) refreshHelp() {
 		b = append(b, ansi.Truncate(k+pad+desc, w, "…"))
 	}
 	section("login", "Logging in (:login {provider})",
-		m.st.muted.Render("credentials are saved in "+config.AuthPath()+" (0600) and used when the engine has none configured"))
+		m.st.muted.Render("credentials are saved in "+config.AuthPath()+" (0600) and used when the engine has none configured"),
+		m.st.muted.Render("a token_file / api_key_file / password_file the config names is rewritten too, so it never goes stale"))
 	for _, p := range login.Providers() {
 		name := m.st.key.Render(p.Engine)
 		pad := strings.Repeat(" ", max(12-lipgloss.Width(name), 1))

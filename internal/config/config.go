@@ -328,6 +328,79 @@ func (c *Config) EngineConfig(name string) *Engine {
 	return e
 }
 
+// credentialFile returns the path a credential's *_file resolver names, or ""
+// when the config does not read that credential from a file.
+func (e *Engine) credentialFile(name string) string {
+	if e == nil {
+		return ""
+	}
+	switch name {
+	case "api_key":
+		return e.APIKeyFile
+	case "token":
+		return e.TokenFile
+	case "password":
+		return e.PasswordFile
+	case "cx":
+		return e.CXFile
+	}
+	return ""
+}
+
+// CredentialFile returns the expanded path the config reads a credential from,
+// or "" when it is not configured as a file. :login writes here so the file it
+// would otherwise be shadowed by stays current.
+func (e *Engine) CredentialFile(name string) string {
+	p := strings.TrimSpace(e.credentialFile(name))
+	if p == "" {
+		return ""
+	}
+	return ExpandHome(p)
+}
+
+// WriteCredentialFile replaces a credential file with value, keeping it 0600.
+// A symlink is written through (so a dotfiles target is updated in place); a
+// regular file is replaced atomically.
+func WriteCredentialFile(path, value string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	path = ExpandHome(path)
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		// Writing through the link keeps the link itself, but a link into the
+		// read-only Nix store cannot be written and reports that plainly.
+		if err := os.WriteFile(path, []byte(value+"\n"), 0o600); err != nil {
+			return fmt.Errorf("%s: %w (it is a symlink; point *_file at a writable file)", path, err)
+		}
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("%s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".cred-*")
+	if err != nil {
+		return fmt.Errorf("%s: %w", filepath.Dir(path), err)
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := tmp.WriteString(value + "\n"); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
 // Secret resolves a credential. A literal value in the config wins, then a
 // credential saved by :login, then the environment, file or command
 // resolvers; results are cached per engine.
