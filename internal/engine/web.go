@@ -63,9 +63,11 @@ func (b *base) region(def string) string {
 type DuckDuckGo struct {
 	base
 	safe string
-	// vqdURL and imageURL override the image endpoints in tests.
+	// vqdURL and imageURL override the image endpoints in tests, iaURL the
+	// instant-answer endpoint.
 	vqdURL   string
 	imageURL string
+	iaURL    string
 }
 
 func (d *DuckDuckGo) SearchURL(q Query) string {

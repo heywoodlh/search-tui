@@ -54,6 +54,10 @@ type Config struct {
 type Summary struct {
 	Enabled   *bool `toml:"enabled"`
 	Sentences int   `toml:"sentences"`
+	// Engine names the engine to ask for an answer to a "?" query, whatever
+	// engine the search itself used (e.g. brave answering above Kagi's
+	// results). Without it, the search engine's own summary is used.
+	Engine string `toml:"engine"`
 	// Command is an optional external summariser (for example a local LLM
 	// such as "ollama run llama3.2:1b"). The prompt is written to stdin.
 	Command string `toml:"command"`

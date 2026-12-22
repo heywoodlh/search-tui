@@ -434,6 +434,9 @@ func printResults(w io.Writer, th theme.Theme, plan app.Plan, rs []engine.Result
 	}
 	if ans != nil && strings.TrimSpace(ans.Text) != "" {
 		label := "AI summary"
+		if ans.Kind == engine.AnswerInstant {
+			label = "Answer"
+		}
 		if ans.Engine != "" {
 			label += " · " + ans.Engine
 		}

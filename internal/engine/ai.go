@@ -13,9 +13,18 @@ import (
 // and when neither is available the TUI shows the results alone.
 
 // Answer is an engine's AI summary of a question.
+// Answer kinds: an AI-generated summary, or a structured instant answer that
+// an engine looks up (DuckDuckGo's abstracts, for example).
+const (
+	AnswerAI      = "ai"
+	AnswerInstant = "instant"
+)
+
 type Answer struct {
 	// Text is the summary, in Markdown-ish plain text.
 	Text string
+	// Kind is AnswerAI or AnswerInstant; empty means an AI summary.
+	Kind string
 	// Engine names the engine that produced it.
 	Engine string
 	// Model is the model or engine name the provider reports, if any.
@@ -83,4 +92,62 @@ func (b *Brave) Summarize(ctx context.Context, q Query, _ []Result) (*Answer, er
 		return nil, nil
 	}
 	return &Answer{Text: CleanText(text), Engine: b.name, Model: resp.Title}, nil
+}
+
+// ------------------------------------------------------------- DuckDuckGo
+
+// ddgInstantAPI is the Instant Answer endpoint, which answers entity questions
+// (an abstract, a definition, a calculation) without a key.
+const ddgInstantAPI = "https://api.duckduckgo.com/"
+
+// Summarize answers from DuckDuckGo's Instant Answer API. It is an instant
+// answer rather than a generated summary, so the answer is labelled as such;
+// for questions with no instant answer it returns nothing and the caller
+// moves on (a local summary.command, or results alone).
+func (d *DuckDuckGo) Summarize(ctx context.Context, q Query, _ []Result) (*Answer, error) {
+	if strings.TrimSpace(q.Text) == "" {
+		return nil, nil
+	}
+	endpoint := d.iaURL
+	if endpoint == "" {
+		endpoint = ddgInstantAPI
+	}
+	v := url.Values{
+		"q":             {q.Text},
+		"format":        {"json"},
+		"no_html":       {"1"},
+		"skip_disambig": {"1"},
+		"t":             {"search-tui"},
+	}
+	var resp struct {
+		AbstractText   string `json:"AbstractText"`
+		AbstractURL    string `json:"AbstractURL"`
+		AbstractSource string `json:"AbstractSource"`
+		Answer         string `json:"Answer"`
+		AnswerType     string `json:"AnswerType"`
+		Definition     string `json:"Definition"`
+		DefinitionURL  string `json:"DefinitionURL"`
+		Heading        string `json:"Heading"`
+	}
+	if err := d.client.JSON(ctx, Request{URL: endpoint + "?" + v.Encode(), Headers: d.headers(nil)}, &resp); err != nil {
+		return nil, err
+	}
+	text := ""
+	for _, cand := range []string{resp.AbstractText, resp.Answer, resp.Definition} {
+		if strings.TrimSpace(cand) != "" {
+			text = cand
+			break
+		}
+	}
+	if text == "" {
+		return nil, nil
+	}
+	ans := &Answer{Text: CleanText(text), Engine: d.name, Kind: AnswerInstant}
+	for _, u := range []string{resp.AbstractURL, resp.DefinitionURL} {
+		if u != "" && strings.HasPrefix(u, "http") {
+			ans.Sources = append(ans.Sources, u)
+			break
+		}
+	}
+	return ans, nil
 }

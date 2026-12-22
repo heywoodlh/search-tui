@@ -50,11 +50,13 @@ search -E                                # write the query in $EDITOR
   format and source page; the selected one opens full size in the details, and
   `o` opens the image itself.
 - **AI summaries:** end a query with `?` and it is answered above the results,
-  the way Kagi's search page does it. Brave answers from its Summarizer API; a
-  configured `summary.command` — a local LLM, for example — answers for any
-  engine, Kagi included (Kagi's own summary is a page feature with no API, so
-  it cannot be fetched). Where neither is available the `?` is ignored and the
-  results are shown alone.
+  the way Kagi's search page does it. `summary.engine` names the engine that
+  answers, so a Kagi search can be answered by Brave (Summarizer API) or
+  DuckDuckGo (instant answers) while the results below stay Kagi's; without it
+  the search engine's own summary is used, if it has one. A configured
+  `summary.command` — a local LLM, for example — answers when no engine can.
+  Where none of them can, the `?` is ignored and the results are shown alone.
+  Kagi's own summary is a page feature with no API, so it cannot be fetched.
 - **Page summaries on your device:** opening a web result's details fetches
   that page, extracts readable text and summarises it. It uses no model and no
   network, and runs in milliseconds on weak hardware. Inline output can also

@@ -72,13 +72,24 @@ func TestEnginesWithoutAISummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"duckduckgo", "wikipedia", "nixpkgs", "nixpkgs:configuration", "kagi"} {
+	for _, name := range []string{"wikipedia", "nixpkgs", "nixpkgs:configuration", "kagi"} {
 		e, ok := reg.Get(name)
 		if !ok {
 			continue // credential-gated engines are only registered when configured
 		}
 		if _, ok := e.(AISummarizer); ok {
 			t.Errorf("%s claims to have an AI summary", name)
+		}
+	}
+	// The engines that do answer: Brave's summariser and DuckDuckGo's instant
+	// answers, which a search can borrow through [summary] engine.
+	for _, name := range []string{"brave", "duckduckgo"} {
+		e, ok := reg.Get(name)
+		if !ok {
+			continue
+		}
+		if _, ok := e.(AISummarizer); !ok {
+			t.Errorf("%s should answer questions", name)
 		}
 	}
 }

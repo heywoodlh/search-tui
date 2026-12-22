@@ -88,6 +88,9 @@ func (m *Model) answerLines(w int) []string {
 func (m *Model) viewAnswer(l layoutInfo) string {
 	lines := m.answerLines(max(m.width-4, 10))
 	label := "AI summary"
+	if m.answer.Kind == engine.AnswerInstant {
+		label = "Answer"
+	}
 	if m.answer.Engine != "" {
 		label += " · " + m.answer.Engine
 	}
@@ -711,7 +714,9 @@ func (m *Model) refreshHelp() {
 	section("insert", "Insert mode (search bar)",
 		"enter search · esc normal mode · ↑/↓ history · ctrl+w delete word",
 		"typing ! opens a dropdown of matching bangs (↑/↓, tab or enter completes) · tab opens the engine picker · ctrl+e compose in $EDITOR",
-		"a query ending in ? asks for an AI summary on engines that have one")
+		"a query ending in ? asks for an answer above the results",
+		"the engine that answers is [summary] engine (brave, duckduckgo); unset uses the search engine's own",
+		"a local summary.command answers when no engine can · the results stay the ones you searched for")
 	section("search", "Engine picker",
 		"↑/↓, j/k or tab/shift+tab move · enter select · letter jumps · esc close",
 		"Engines that need credentials appear once configured (:engines lists them)")

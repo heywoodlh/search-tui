@@ -259,6 +259,22 @@ func (r *Registry) add(info Info, e Engine, extra []string) {
 	}
 }
 
+// Set registers or replaces an engine under name, keeping any metadata it
+// already had. Config-loaded engines come from NewRegistry; this is for tests
+// and for embedders that wrap an engine. A name that is not yet known gets a
+// minimal Info so it can still be looked up and displayed.
+func (r *Registry) Set(name string, e Engine) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" || e == nil {
+		return
+	}
+	if _, ok := r.infos[name]; !ok {
+		r.infos[name] = Info{Name: name, Kinds: e.Kinds()}
+	}
+	r.engines[name] = e
+	r.aliases[name] = name
+}
+
 // Client returns the shared HTTP client.
 func (r *Registry) Client() *Client { return r.client }
 

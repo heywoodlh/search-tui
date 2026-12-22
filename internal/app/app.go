@@ -252,6 +252,26 @@ func (a *App) SummarizeExternal(ctx context.Context, query string, rs []engine.R
 	return safe.Text(out), err
 }
 
+// summaryEngine returns the engine configured to answer questions, resolved
+// from [summary] engine, and its name. It returns nil when none is configured
+// or when that engine is unavailable (missing credentials, unknown name), in
+// which case the caller falls back to the engine the search used.
+func (a *App) summaryEngine(p *Plan) (engine.AISummarizer, string) {
+	name := strings.TrimSpace(a.Cfg.Summary.Engine)
+	if name == "" || a.Reg == nil {
+		return nil, ""
+	}
+	e, ok := a.Reg.Get(strings.TrimPrefix(name, "!"))
+	if !ok || e == nil {
+		return nil, ""
+	}
+	s, ok := e.(engine.AISummarizer)
+	if !ok {
+		return nil, ""
+	}
+	return s, e.Name()
+}
+
 // Answer returns the engine's AI summary of a question (a query that ended in
 // "?"), or nil when neither the engine nor a configured summary command can
 // produce one. Failures are silent: the request asked for a summary only if it
@@ -259,6 +279,18 @@ func (a *App) SummarizeExternal(ctx context.Context, query string, rs []engine.R
 func (a *App) Answer(ctx context.Context, p *Plan, rs []engine.Result) *engine.Answer {
 	if p == nil || !p.Query.Question || p.Engine == nil || strings.TrimSpace(p.Query.Text) == "" {
 		return nil
+	}
+	// An engine configured for summaries answers for any search, so a Kagi
+	// question can be answered by Brave or DuckDuckGo above Kagi's results.
+	if s, name := a.summaryEngine(p); s != nil {
+		q := p.Query
+		q.Page = 1
+		if ans, err := s.Summarize(ctx, q, rs); err == nil && ans != nil && strings.TrimSpace(ans.Text) != "" {
+			if ans.Engine == "" {
+				ans.Engine = name
+			}
+			return ans
+		}
 	}
 	if s, ok := p.Engine.(engine.AISummarizer); ok {
 		if ans, err := s.Summarize(ctx, p.Query, rs); err == nil && ans != nil && strings.TrimSpace(ans.Text) != "" {
