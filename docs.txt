@@ -14,7 +14,9 @@ The README has the full reference.
 
     -e, --engine NAME   engine or bang alias: ddg, g, b, k, w, gh, sg ...
     -c, --code          code search
-    -t, --type TYPE     web, code, repos or issues
+    -t, --type TYPE     web, code, repos, issues, packages, options, images
+        --channel NAME  nix channel for packages/options (unstable, 26.11, ...)
+        --source NAME   option source: nixos, home-manager, nix-darwin
     -l, --lang LANG     code language        -r, --repo OWNER/NAME
     -n, --limit N       results              -p, --page N
     -s, --summary       print the summary    --no-summary
@@ -33,7 +35,8 @@ Queries can be piped in: echo "zig allocators" | search -m
 
 2. TUI keys
 
-    / i ctrl+l        edit the query (search bar)
+    i ctrl+l          edit the query (search bar)
+    /                 search this view (n/N move between matches)
     enter l → space   result details      (enter in details: open)
     j k ↓ ↑           move / scroll       gg G home end  first / last (5G: result 5)
     ctrl+d ctrl+u     page down / up
@@ -48,9 +51,10 @@ Queries can be piped in: echo "zig allocators" | search -m
     y / Y / M         copy URL / snippet or code / Markdown link
     e / E             result (page or code file) / all results in $EDITOR
     s                 summarise the page (automatic when details open)
-    n N ] [           next / previous page
-    tab shift+tab     engine picker (j k ↑ ↓ tab move, letters jump)
-    t                 cycle type: web → code → repos → issues
+    n N p             next / previous page
+    tab               engine picker (j k ↑ ↓ move, letters jump)
+    I                 image search for the query (again for web results)
+    shift+tab         next nix channel (packages) or configuration source (options)
     ctrl+e c          compose the query in $EDITOR
     r                 re-run           ?  help
     q                 close the pane (quit if it is the last)
@@ -76,6 +80,7 @@ Command line (:), as in vim and iamb. Tab completes, abbreviations work:
     :vert :aboveleft :tab {cmd}       placement modifiers
     :tabnew :tabc :tabo :tabn :tabp   tabs (also gt / gT)
     :search :engine :type :page       searching
+    :channel :source :images :find    nix channel, option source, images, find
     :open :yank :copy :edit [N]       act on result N
     :summarise :export :compose       pages and $EDITOR
     :help :theme :set :engines        interface
