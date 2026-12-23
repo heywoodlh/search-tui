@@ -64,12 +64,19 @@ func (e *HTTPError) Error() string {
 
 // Do performs a request and returns the (size-limited) body.
 func (c *Client) Do(ctx context.Context, r Request) ([]byte, http.Header, error) {
+	body, hdr, _, err := c.DoFinal(ctx, r)
+	return body, hdr, err
+}
+
+// DoFinal performs a request and also reports the URL it ended on, so a caller
+// can tell the user where a redirect (a bot challenge, a login page) sent it.
+func (c *Client) DoFinal(ctx context.Context, r Request) ([]byte, http.Header, *url.URL, error) {
 	if r.Method == "" {
 		r.Method = http.MethodGet
 	}
 	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL, r.Body)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	req.Header.Set("User-Agent", c.UserAgent)
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
@@ -78,21 +85,25 @@ func (c *Client) Do(ctx context.Context, r Request) ([]byte, http.Header, error)
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, nil, redactErr(err)
+		return nil, nil, nil, redactErr(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.MaxBody))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	final := req.URL
+	if resp.Request != nil && resp.Request.URL != nil {
+		final = resp.Request.URL
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		snippet := safe.Line(strings.TrimSpace(string(body)))
 		if len(snippet) > 200 || strings.Contains(snippet, "<") {
 			snippet = ""
 		}
-		return body, resp.Header, &HTTPError{Status: resp.StatusCode, URL: r.URL, Body: snippet}
+		return body, resp.Header, final, &HTTPError{Status: resp.StatusCode, URL: r.URL, Body: snippet}
 	}
-	return body, resp.Header, nil
+	return body, resp.Header, final, nil
 }
 
 // Get fetches a URL.

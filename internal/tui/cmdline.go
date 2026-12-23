@@ -248,8 +248,14 @@ func init() {
 				r.pendingCmd = p.selectEngine(name)
 				return nil
 			}},
-		{name: "type", min: 2, usage: "[web|code|repos|issues]", desc: "set the search type and re-run (no argument: cycle)", topic: "search",
-			complete: func(*Root) []string { return []string{"web", "code", "repos", "issues"} },
+		{name: "type", min: 2, usage: "[web|code|repos|issues|packages|options|images]", desc: "set the search type and re-run (no argument: cycle)", topic: "search",
+			complete: func(*Root) []string {
+				names := make([]string, len(engine.Kinds))
+				for i, k := range engine.Kinds {
+					names[i] = string(k)
+				}
+				return names
+			},
 			run: func(r *Root, in invocation) error {
 				p := r.focus
 				if strings.TrimSpace(in.args) == "" {
@@ -269,6 +275,86 @@ func init() {
 					p.opts.Page = 1
 					r.pendingCmd = p.search(p.input.Value())
 				}
+				return nil
+			}},
+		{name: "channel", min: 5, usage: "[name]", desc: "nix channel for packages/options (no argument: list; + / - steps)", topic: "search",
+			complete: func(*Root) []string { return engine.NixChannels },
+			run: func(r *Root, in invocation) error {
+				a := strings.TrimSpace(in.args)
+				p := r.focus
+				switch a {
+				case "":
+					p.showText("Channels", engine.NixChannels)
+					return nil
+				case "+", "-":
+					d := 1
+					if a == "-" {
+						d = -1
+					}
+					r.pendingCmd = p.cycleChannel(d)
+					return nil
+				}
+				ch, err := engine.NormalizeChannel(a)
+				if err != nil {
+					return err
+				}
+				p.opts.Channel = ch
+				if p.plan.Query.Kind == engine.KindPackages || p.plan.Query.Kind == engine.KindOptions {
+					p.opts.Page = 1
+					p.stripBang()
+					r.pendingCmd = p.search(p.plan.Query.Text)
+				}
+				return nil
+			}},
+		{name: "source", min: 3, usage: "[nixos|home-manager|nix-darwin]", desc: "option source for :type options (no argument: list; + / - steps)", topic: "search",
+			complete: func(*Root) []string { return engine.NixSources },
+			run: func(r *Root, in invocation) error {
+				a := strings.TrimSpace(in.args)
+				p := r.focus
+				switch a {
+				case "":
+					p.showText("Option sources", engine.NixSources)
+					return nil
+				case "+", "-":
+					d := 1
+					if a == "-" {
+						d = -1
+					}
+					r.pendingCmd = p.cycleSource(d)
+					return nil
+				}
+				src, err := engine.NormalizeSource(a)
+				if err != nil {
+					return err
+				}
+				p.opts.Source = src
+				if p.plan.Query.Kind == engine.KindOptions {
+					p.opts.Page = 1
+					p.stripBang()
+					r.pendingCmd = p.search(p.plan.Query.Text)
+				}
+				return nil
+			}},
+		{name: "images", min: 6, usage: "[query]", desc: "search images for the query (no query: the current one)", topic: "search",
+			run: func(r *Root, in invocation) error {
+				p := r.focus
+				if q := strings.TrimSpace(in.args); q != "" {
+					p.input.SetValue(q)
+				}
+				r.pendingCmd = p.imagesCmd()
+				return nil
+			}},
+		{name: "find", min: 3, usage: "[pattern]", desc: "search this view's contents (same as /)", topic: "search",
+			run: func(r *Root, in invocation) error {
+				p := r.focus
+				if q := strings.TrimSpace(in.args); q != "" {
+					p.find.input.SetValue(q)
+					p.find.active = true
+					p.find.input.Focus()
+					p.updateFind(q)
+					return nil
+				}
+				r.pendingCmd = p.startFind()
 				return nil
 			}},
 		{name: "page", min: 2, usage: "{N}", desc: "go to results page N", topic: "search",
@@ -776,7 +862,8 @@ func (r *Root) loginDone(msg loginDoneMsg) tea.Cmd {
 		r.focus.err = fmt.Errorf("unknown provider %q", msg.provider)
 		return nil
 	}
-	if err := login.Save(p, msg.entry.Values, msg.entry.Account, msg.entry.Scopes); err != nil {
+	files, err := login.Save(r.app.Cfg, p, msg.entry.Values, msg.entry.Account, msg.entry.Scopes)
+	if err != nil {
 		r.focus.err = err
 		return nil
 	}
@@ -791,7 +878,13 @@ func (r *Root) loginDone(msg loginDoneMsg) tea.Cmd {
 	if who == "" {
 		who = p.Engine
 	}
-	flash := fmt.Sprintf("logged in to %s (%s) · saved in %s", p.Title, who, config.AuthPath())
+	// Name the file the login refreshed; the auth file is the fallback the
+	// engine reads, and its name alone keeps the line short.
+	saved := config.AuthPath()
+	if len(files) > 0 {
+		saved = strings.Join(files, ", ") + " and auth.json"
+	}
+	flash := fmt.Sprintf("logged in to %s (%s) · saved in %s", p.Title, who, saved)
 	if msg.note != "" {
 		flash = fmt.Sprintf("logged in to %s (%s) · %s", p.Title, who, msg.note)
 	}

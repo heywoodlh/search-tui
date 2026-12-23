@@ -43,7 +43,7 @@ Type "search"
 Enter
 Wait+Screen /to type a query/
 Sleep 800ms
-Type "/"
+Ctrl+L
 Sleep 300ms
 Type "rust borrow checker !so"
 Sleep 400ms

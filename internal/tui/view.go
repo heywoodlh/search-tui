@@ -5,16 +5,19 @@ import (
 	"net/url"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/heywoodlh/search-tui/internal/config"
 	"github.com/heywoodlh/search-tui/internal/engine"
+	"github.com/heywoodlh/search-tui/internal/imgart"
 	"github.com/heywoodlh/search-tui/internal/login"
 	"github.com/heywoodlh/search-tui/internal/safe"
 )
 
 type layoutInfo struct {
-	inputH, peekH, listTop  int
+	inputH, answerH, peekH  int
+	listTop                 int
 	listH, listW            int
 	statusH, errH           int
 	compact, showDetailFull bool
@@ -35,24 +38,87 @@ func (m *Model) layout() layoutInfo {
 	// allocates a permanent second column for an empty preview.
 	l.listW = m.width
 	l.showDetailFull = m.mode == modeDetail || m.mode == modeVisual
-	// The top strip holds only the pinned peek at the selected result. There
-	// is no aggregate summary of the whole result set.
-	if len(m.results) > 0 && !l.showDetailFull && m.mode != modeHelp && m.height >= 9 {
+	// The top strip holds the AI summary of a "?" query (when the engine has
+	// one) and the pinned peek at the selected result. There is no aggregate
+	// summary of the whole result set.
+	browsing := len(m.results) > 0 && !l.showDetailFull && m.mode != modeHelp
+	// An image result already carries its title, size and page in the list, so
+	// the peek strip would only repeat them and cost the previews their room.
+	if browsing && m.height >= 9 && m.plan.Query.Kind != engine.KindImages {
 		l.peekH = 4 // three peek lines plus a separate divider
 	}
-	l.listTop = l.inputH + l.peekH
+	if browsing && m.answer != nil && m.height >= 14 {
+		if n := len(m.answerLines(max(m.width-4, 10))); n > 0 {
+			l.answerH = n + 2 // label, text, divider
+		}
+	}
+	l.listTop = l.inputH + l.answerH + l.peekH
 	l.listH = max(m.height-l.listTop-l.statusH-l.errH, 0)
+	// Keep room for the results themselves: give up the summary first, then
+	// the peek, on short terminals.
+	if l.listH < 4 && l.answerH > 0 {
+		l.listTop, l.listH, l.answerH = l.listTop-l.answerH, l.listH+l.answerH, 0
+	}
+	if l.listH < 4 && l.peekH > 0 {
+		l.listTop, l.listH, l.peekH = l.listTop-l.peekH, l.listH+l.peekH, 0
+	}
 	l.compact = l.listH < 10 || l.listW < 40
 	return l
+}
+
+// answerLines wraps the AI summary to the given width.
+func (m *Model) answerLines(w int) []string {
+	if m.answer == nil {
+		return nil
+	}
+	text := oneLine(m.answer.Text)
+	if text == "" {
+		return nil
+	}
+	lines := strings.Split(ansi.Wordwrap(text, w, ""), "\n")
+	const maxLines = 8
+	if len(lines) > maxLines {
+		lines = lines[:maxLines]
+		lines[maxLines-1] = ansi.Truncate(lines[maxLines-1], max(w-1, 1), "") + "…"
+	}
+	return lines
+}
+
+// viewAnswer renders the AI summary block above the results.
+func (m *Model) viewAnswer(l layoutInfo) string {
+	lines := m.answerLines(max(m.width-4, 10))
+	label := "AI summary"
+	if m.answer.Kind == engine.AnswerInstant {
+		label = "Answer"
+	}
+	if m.answer.Engine != "" {
+		label += " · " + m.answer.Engine
+	}
+	if n := len(m.answer.Sources); n > 0 {
+		label += fmt.Sprintf(" · %d source", n)
+		if n > 1 {
+			label += "s"
+		}
+	}
+	out := []string{" " + m.st.sumTitle.Render(ansi.Truncate(label, max(m.width-2, 10), "…"))}
+	for _, ln := range lines {
+		out = append(out, " "+m.st.snippet.Render(ln))
+	}
+	for len(out) < l.answerH-1 {
+		out = append(out, "")
+	}
+	out = append(out, m.st.border.Render(strings.Repeat("─", max(m.width, 1))))
+	return strings.Join(out, "\n")
 }
 
 func (m *Model) listHeight() int { return max(m.layout().listH, 1) }
 
 func (m *Model) resize() {
-	l := m.layout()
 	badge := lipgloss.Width(m.badgeText())
 	m.input.Width = max(m.width-badge-3, 5)
-	m.help.Width, m.help.Height = m.width, max(m.height-l.statusH, 1)
+	// The help is a floating window: size its viewport to the box.
+	bw, bh := m.helpBox()
+	m.help.Width, m.help.Height = max(bw-2, 10), max(bh-2, 4)
 	m.refreshDetail()
 	m.refreshHelp()
 }
@@ -73,7 +139,21 @@ func (m *Model) renderItems() [][]string {
 		var lines []string
 		num := fmt.Sprintf("%d. ", i+1)
 		lines = append(lines, num+ansi.Truncate(oneLine(r.Title), w-len(num), "…"))
+		// An image result shows its thumbnail beside its facts; the selected
+		// one expands with the rest of them and opens full size in the details.
+		if r.Image != nil && !compact {
+			lines = append(lines, m.imageItemRows(r, w, 6, i+1)...)
+			items[i] = lines
+			continue
+		}
 		sub := displayURL(r.URL)
+		// Results that expand into details (nix packages and options, images)
+		// show their meta line under the title instead of the URL, the way
+		// the sites they come from do.
+		expanded := r.Code == nil && len(r.Details) > 0
+		if expanded && r.Meta != "" {
+			sub = r.Meta
+		}
 		if r.Code != nil {
 			sub = r.Code.Repo
 			if r.Code.Line > 0 {
@@ -89,7 +169,7 @@ func (m *Model) renderItems() [][]string {
 			items[i] = lines
 			continue
 		}
-		if r.Meta != "" && r.Code == nil {
+		if r.Meta != "" && r.Code == nil && !expanded {
 			lines = append(lines, m.st.meta.Render(ansi.Truncate(r.Meta, w, "…")))
 		}
 		if r.Code != nil && len(r.Code.Fragments) > 0 {
@@ -104,10 +184,56 @@ func (m *Model) renderItems() [][]string {
 				lines = append(lines, m.st.snippet.Render(l))
 			}
 		}
+		// The selected result expands in place to show its details (nix
+		// packages and options, image facts) instead of opening a second view.
+		if i == m.sel && len(r.Details) > 0 {
+			lines = append(lines, m.detailRows(r, w, 9)...)
+		}
 		items[i] = lines
 	}
 	m.items, m.itemsWidth = items, w
 	return items
+}
+
+// detailRows renders a result's labelled facts as indented rows.
+func (m *Model) detailRows(r engine.Result, w, maxLines int) []string {
+	var out []string
+	for _, d := range r.Details {
+		label := "    " + d.Label + ": "
+		avail := max(w-len(label), 8)
+		for k, part := range strings.Split(ansi.Wordwrap(d.Value, avail, ""), "\n") {
+			if len(out) >= maxLines {
+				out = append(out, m.st.muted.Render("    ⋮"))
+				return out
+			}
+			if k == 0 {
+				out = append(out, m.st.muted.Render(label)+m.st.snippet.Render(part))
+				continue
+			}
+			out = append(out, strings.Repeat(" ", len(label))+m.st.snippet.Render(part))
+		}
+	}
+	return out
+}
+
+// highlightMatch renders s with every occurrence of the find term marked.
+func (m *Model) highlightMatch(s string, base lipgloss.Style) string {
+	term := m.find.term
+	if term == "" {
+		return base.Render(s)
+	}
+	var b strings.Builder
+	lower, lt := strings.ToLower(s), strings.ToLower(term)
+	for {
+		i := strings.Index(lower, lt)
+		if i < 0 {
+			b.WriteString(base.Render(s))
+			return b.String()
+		}
+		b.WriteString(base.Render(s[:i]))
+		b.WriteString(m.st.match.Render(s[i : i+len(term)]))
+		s, lower = s[i+len(term):], lower[i+len(term):]
+	}
 }
 
 // codeLines renders a fragment with line numbers. When wrap is false lines
@@ -207,10 +333,10 @@ func (m *Model) viewList(l layoutInfo) string {
 			if i == m.sel {
 				prefix = m.st.bar.Render(m.st.selBar) + " "
 				if j == 0 {
-					line = m.st.selTitle.Render(line)
+					line = m.highlightMatch(line, m.st.selTitle)
 				}
 			} else if j == 0 {
-				line = m.st.title.Render(line)
+				line = m.highlightMatch(line, m.st.title)
 			}
 			if j == 0 && m.hint.active {
 				if label, ok := m.hint.byIdx[i]; ok {
@@ -246,7 +372,7 @@ func (m *Model) viewEmpty(l layoutInfo) string {
 		lines = append(lines, m.st.muted.Render("  No results."))
 	default:
 		tips := []string{
-			m.st.accent.Render("search") + m.st.muted.Render(" — press / to type a query"),
+			m.st.accent.Render("search") + m.st.muted.Render(" — press ctrl+l (or i) to type a query"),
 			"",
 			m.st.muted.Render("Bangs pick an engine:"),
 			"  !ddg duckduckgo   !b bing   !w wikipedia",
@@ -255,7 +381,7 @@ func (m *Model) viewEmpty(l layoutInfo) string {
 			"  !yt !aw !nix !hm !mdn … open in your browser",
 			"  !g !k !br search in-app once configured, else open the site",
 			"",
-			m.st.muted.Render("tab picks an engine · ctrl+e writes the query in $EDITOR · esc then ? for help"),
+			m.st.muted.Render("ctrl+e writes the query in $EDITOR · esc then ? for help (every binding and bang lives there)"),
 		}
 		for _, t := range tips {
 			lines = append(lines, "  "+ansi.Truncate(t, max(w-2, 1), "…"))
@@ -278,14 +404,175 @@ func (m *Model) compactPeek() []string {
 		return nil
 	}
 	w := max(m.width-4, 1)
+	third := displayURL(r.URL)
+	if r.Code == nil && len(r.Details) > 0 && r.Meta != "" {
+		third = r.Meta
+	}
+	snippet := oneLine(r.Snippet)
+	if snippet == "" && r.Image != nil {
+		snippet = r.Image.Source
+	}
 	return []string{
 		" " + m.st.selTitle.Render(ansi.Truncate(r.Title, w, "…")),
-		" " + m.st.snippet.Render(ansi.Truncate(oneLine(r.Snippet), w, "…")),
-		" " + m.st.muted.Render(fmt.Sprintf("[%d] ", m.sel+1)) + m.st.url.Render(ansi.Truncate(displayURL(r.URL), max(w-6, 1), "…")),
+		" " + m.st.snippet.Render(ansi.Truncate(snippet, w, "…")),
+		" " + m.st.muted.Render(fmt.Sprintf("[%d] ", m.sel+1)) + m.st.url.Render(ansi.Truncate(third, max(w-6, 1), "…")),
 	}
 }
 
 // ---------------------------------------------------------------- detail
+
+// imageArt renders an image result's preview as coloured half-blocks. The
+// bytes are downloaded once per URL (fetchThumb) and decoded here, which is
+// cheap for the thumbnails image engines return.
+func (m *Model) imageArt(im *engine.Image, w, maxRows int) []string {
+	if im == nil || m.app.Cfg.LowPower || w < 8 || maxRows < 2 {
+		return nil
+	}
+	u := im.Thumb
+	if u == "" {
+		u = im.Full
+	}
+	if u == "" {
+		return nil
+	}
+	data, ok := m.thumbs[u]
+	switch {
+	case !ok:
+		return []string{m.st.muted.Render("loading preview…")}
+	case len(data) == 0:
+		return []string{m.st.muted.Render("(no preview available)")}
+	}
+	img, err := imgart.Decode(data)
+	if err != nil {
+		return []string{m.st.muted.Render("(preview: " + strings.TrimSpace(im.Format+" "+err.Error()) + ")")}
+	}
+	cols, rows := imgart.Fit(img, w, maxRows)
+	art := imgart.Render(img, cols, rows)
+	if len(art) == 0 {
+		return nil
+	}
+	return art
+}
+
+// imageArtSized renders a thumbnail at exactly w columns by h rows, padding
+// short art so rows can be placed beside text.
+func (m *Model) imageArtSized(im *engine.Image, w, h int) []string {
+	if im == nil || m.app.Cfg.LowPower || w < 4 || h < 2 {
+		return nil
+	}
+	u := im.Thumb
+	if u == "" {
+		u = im.Full
+	}
+	if u == "" {
+		return nil
+	}
+	data, ok := m.thumbs[u]
+	if !ok || len(data) == 0 {
+		return nil
+	}
+	img, err := imgart.Decode(data)
+	if err != nil {
+		return nil
+	}
+	cols, rows := imgart.Fit(img, w, h)
+	art := imgart.Render(img, cols, rows)
+	if len(art) == 0 {
+		return nil
+	}
+	out := make([]string, h)
+	for i := range out {
+		line := ""
+		if i < len(art) {
+			line = art[i]
+		}
+		if pad := w - lipgloss.Width(line); pad > 0 {
+			line += strings.Repeat(" ", pad)
+		}
+		out[i] = line
+	}
+	return out
+}
+
+// imageItemRows draws an image result as a thumbnail beside its facts, so a
+// page of image results shows as many small previews, and the selected one
+// opens full size in the details.
+func (m *Model) imageItemRows(r engine.Result, w, rows, n int) []string {
+	artW := min(26, max(w/4, 10))
+	textW := max(w-artW-6, 8)
+	ref := fmt.Sprintf("[%d] ", n)
+	var text []string
+	if r.Meta != "" {
+		text = append(text, m.st.muted.Render(ref)+m.st.meta.Render(ansi.Truncate(r.Meta, max(textW-len(ref), 4), "…")))
+	}
+	if r.Image != nil && r.Image.Source != "" {
+		text = append(text, m.st.url.Render(ansi.Truncate(displayURL(r.Image.Source), textW, "…")))
+	}
+	art := m.imageArtSized(r.Image, artW, rows)
+	if art == nil {
+		// No preview yet: fall back to the text lines alone.
+		out := []string{m.st.muted.Render("    (preview loading…)")}
+		for _, t := range text {
+			out = append(out, "    "+t)
+		}
+		return out
+	}
+	out := make([]string, rows)
+	for i := 0; i < rows; i++ {
+		right := ""
+		if i < len(text) {
+			right = text[i]
+		}
+		out[i] = "  " + art[i] + "  " + right
+	}
+	return out
+}
+
+// prefetchThumbs downloads the previews of the image results on screen.
+func (m *Model) prefetchThumbs() []tea.Cmd {
+	if m.app.Cfg.LowPower || m.plan.Query.Kind != engine.KindImages {
+		return nil
+	}
+	var cmds []tea.Cmd
+	seen := map[string]bool{}
+	for i, r := range m.results {
+		if i >= 30 || r.Image == nil {
+			continue
+		}
+		u := r.Image.Thumb
+		if u == "" {
+			u = r.Image.Full
+		}
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		if c := m.fetchThumb(u); c != nil {
+			cmds = append(cmds, c)
+		}
+	}
+	return cmds
+}
+
+// prefetchArt downloads the preview of the selected image result when its
+// details are on screen.
+func (m *Model) prefetchArt() tea.Cmd {
+	if m.app.Cfg.LowPower || m.mode != modeDetail {
+		return nil
+	}
+	r, ok := m.current()
+	if !ok || r.Image == nil {
+		return nil
+	}
+	u := r.Image.Thumb
+	if u == "" {
+		u = r.Image.Full
+	}
+	if _, ok := m.thumbs[u]; ok {
+		return nil
+	}
+	return m.fetchThumb(u)
+}
 
 func (m *Model) refreshDetail() {
 	l := m.layout()
@@ -316,6 +603,10 @@ func (m *Model) detailContent(r engine.Result, w int) string {
 		}
 	}
 	add("")
+	if im := r.Image; im != nil {
+		add(m.imageArt(im, max(w-2, 10), min(max(m.height-12, 6), 22))...)
+		add("")
+	}
 	if r.Code != nil {
 		if len(r.Code.Fragments) == 0 && r.Snippet != "" {
 			add(wrap(r.Snippet)...)
@@ -326,12 +617,23 @@ func (m *Model) detailContent(r engine.Result, w int) string {
 			}
 			add(m.codeLines(f, w, 0, true)...)
 		}
-		add("", m.st.muted.Render(ansi.Wordwrap(fmt.Sprintf("%s copy code · %s open file in editor · %s open in browser", m.keys.first(ActYankSnippet), m.keys.first(ActEdit), m.keys.first(ActOpen)), w, "")))
+		add("", m.st.muted.Render(ansi.Wordwrap(fmt.Sprintf("%s open file in editor · %s open in browser", m.keys.first(ActEdit), m.keys.first(ActOpen)), w, "")))
 		return strings.Join(b, "\n")
 	}
 	if r.Snippet != "" {
 		add(wrap(r.Snippet)...)
 		add("")
+	}
+	if r.Image != nil {
+		// An image is not a page: show its facts instead of fetching the
+		// picture as if it were HTML.
+		for _, d := range r.Details {
+			add(m.st.muted.Render(d.Label+": ") + ansi.Hardwrap(d.Value, max(w-len(d.Label)-2, 8), true))
+		}
+		add("")
+		add(m.st.muted.Render(ansi.Wordwrap(fmt.Sprintf("%s open the image · %s open the source page in the browser · %s copy the URL",
+			m.keys.first(ActOpen), m.keys.first(ActOpenSearchPage), m.keys.first(ActYankURL)), w, "")))
+		return strings.Join(b, "\n")
 	}
 	if p, ok := m.pages[r.URL]; ok {
 		if len(p.Summary) > 0 {
@@ -391,7 +693,7 @@ func (m *Model) viewDetail(l layoutInfo, w int) string {
 // ---------------------------------------------------------------- help
 
 func (m *Model) refreshHelp() {
-	w := max(m.width-4, 10)
+	w := max(m.help.Width-2, 10)
 	var b []string
 	m.helpSections = map[string]int{}
 	section := func(topic, title string, lines ...string) {
@@ -411,10 +713,24 @@ func (m *Model) refreshHelp() {
 	}
 	section("insert", "Insert mode (search bar)",
 		"enter search · esc normal mode · ↑/↓ history · ctrl+w delete word",
-		"tab complete !bang, otherwise open the engine picker · ctrl+e compose in $EDITOR")
+		"typing ! opens a dropdown of matching bangs (↑/↓, tab or enter completes) · tab opens the engine picker · ctrl+e compose in $EDITOR",
+		"a query ending in ? asks for an answer above the results",
+		"the engine that answers is [summary] engine (brave: Answers plan, duckduckgo: no key); unset uses the search engine's own",
+		"a local summary.command answers when no engine can · the results stay the ones you searched for")
 	section("search", "Engine picker",
 		"↑/↓, j/k or tab/shift+tab move · enter select · letter jumps · esc close",
 		"Engines that need credentials appear once configured (:engines lists them)")
+	section("find", "Find in view (/)",
+		"Searches what is already on screen: result titles, URLs, snippets and details, or the open page's text",
+		"n / N jump between matches · esc clears · / edits the pattern · a ? query asks the engine for an AI summary")
+	section("images", "Image search (I)",
+		"Searches images for the current query with the current engine when it supports images, otherwise bing or duckduckgo",
+		"every result shows a thumbnail and its size · the selected one opens full size in the results",
+		"enter opens the picture with its details · o opens the image · O opens its page · I toggles back to web results")
+	section("nix", "Nix packages and options (:type packages / :type options)",
+		"Reads search.nixos.org directly; the selected result expands in place with the details the site shows",
+		"shift+tab switches channel (packages) or NixOS / Home Manager / nix-darwin (options)",
+		"bangs: !nixpkgs for packages, !nixopt for options · :channel and :source set them by name")
 	section("hints", "Hints (f / F)",
 		"f labels every visible result; type a label to jump to it and show its details",
 		"F does the same but opens the result in the browser · esc cancels")
@@ -445,7 +761,8 @@ func (m *Model) refreshHelp() {
 		b = append(b, ansi.Truncate(k+pad+desc, w, "…"))
 	}
 	section("login", "Logging in (:login {provider})",
-		m.st.muted.Render("credentials are saved in "+config.AuthPath()+" (0600) and used when the engine has none configured"))
+		m.st.muted.Render("credentials are saved in "+config.AuthPath()+" (0600) and used when the engine has none configured"),
+		m.st.muted.Render("a token_file / api_key_file / password_file the config names is rewritten too, so it never goes stale"))
 	for _, p := range login.Providers() {
 		name := m.st.key.Render(p.Engine)
 		pad := strings.Repeat(" ", max(12-lipgloss.Width(name), 1))
@@ -487,7 +804,9 @@ func (m *Model) badgeText() string {
 		kind = string(m.opts.Kind)
 	}
 	label := m.app.Reg.Display(name)
-	if kind != "" && kind != string(engine.KindWeb) {
+	// The kind is only worth showing when the engine has several: "nixpkgs"
+	// and "nixpkgs:configuration" already say what they search.
+	if kind != "" && kind != string(engine.KindWeb) && len(m.app.Reg.Info(m.currentEngine()).Kinds) > 1 {
 		label += "·" + kind
 	}
 	if m.width < 40 && len(label) > 10 {
@@ -498,7 +817,11 @@ func (m *Model) badgeText() string {
 
 func (m *Model) viewHeader(l layoutInfo) string {
 	badge := m.badgeText() + " "
-	line := badge + m.inputView(m.width-lipgloss.Width(badge)-1)
+	field := m.inputView(m.width - lipgloss.Width(badge) - 1)
+	if m.find.active {
+		field = m.findView(m.width - lipgloss.Width(badge) - 1)
+	}
+	line := badge + field
 	line = ansi.Truncate(line, m.width, "")
 	if l.inputH > 1 {
 		rule := m.st.border
@@ -519,21 +842,26 @@ func (m *Model) View() string {
 		lines = lines[:m.height]
 	}
 	lines = m.overlayPicker(lines)
+	lines = m.overlayBangMenu(lines)
+	if m.mode == modeHelp {
+		lines = m.overlayHelp(lines)
+	}
+	// Fill the frame to the terminal height: a frame that shrinks (help or
+	// picker closing, an image list replacing the peek strip) would otherwise
+	// leave the rows it no longer draws showing the previous frame.
+	for len(lines) < m.height {
+		lines = append(lines, "")
+	}
 	return strings.Join(lines, "\n")
 }
 
 func (m *Model) render() string {
-	if m.mode == modeHelp {
-		out := m.help.View()
-		if *m.app.Cfg.UI.StatusBar {
-			out = lipgloss.NewStyle().Height(max(m.height-1, 0)).MaxHeight(max(m.height-1, 0)).Render(out)
-			out += "\n" + m.viewStatus()
-		}
-		return out
-	}
 	l := m.layout()
 	var parts []string
 	parts = append(parts, m.viewHeader(l))
+	if l.answerH > 0 {
+		parts = append(parts, m.viewAnswer(l))
+	}
 	if l.peekH > 0 {
 		lines := m.compactPeek()
 		for len(lines) < l.peekH-1 {
@@ -563,8 +891,19 @@ func (m *Model) render() string {
 // colour with a marker when several panes are open; others are muted.
 func (m *Model) viewStatus() string {
 	parts := []string{m.app.Reg.Display(m.currentEngine())}
-	if k := m.plan.Query.Kind; k != "" && k != engine.KindWeb {
+	// A fallback is worth showing: the footer names the engine that answered
+	// only because the one the user asked for failed.
+	if m.plan.FallbackFrom != "" && m.plan.FallbackFrom != m.currentEngine() {
+		parts[0] = m.app.Reg.Display(m.plan.FallbackFrom) + "→" + parts[0]
+	}
+	if k := m.plan.Query.Kind; k != "" && k != engine.KindWeb && len(m.app.Reg.Info(m.currentEngine()).Kinds) > 1 {
 		parts[0] += "·" + string(k)
+	}
+	if ch := m.channelName(); ch != "" {
+		parts = append(parts, "channel "+ch)
+	}
+	if src := m.sourceName(); src != "" {
+		parts = append(parts, src)
 	}
 	if q := strings.TrimSpace(m.plan.Query.Text); q != "" {
 		parts = append(parts, q)
@@ -605,6 +944,9 @@ func (m *Model) modeBadge() string {
 		return m.st.modeDet.Render("OPEN")
 	case m.hint.active:
 		return m.st.modeDet.Render("HINT")
+	}
+	if m.find.active {
+		return m.st.modeDet.Render("FIND")
 	}
 	switch m.mode {
 	case modeInsert:
@@ -661,6 +1003,12 @@ func (m *Model) bottomLine(width int) string {
 }
 
 func (m *Model) statusHints() [][2]string {
+	if m.find.active {
+		return [][2]string{{"type", "search this view"}, {"enter", "accept"}, {"esc", "clear"}, {"↑↓", "match"}}
+	}
+	if m.bangMenu.open {
+		return [][2]string{{"↑↓", "move"}, {"tab/enter", "complete"}, {"esc", "close"}}
+	}
 	if m.windowPending {
 		return [][2]string{{"s", "split"}, {"v", "vsplit"}, {"hjkl", "focus"}, {"w", "next"}, {"q", "close"}, {"o", "only"}, {"esc", "cancel"}}
 	}
@@ -675,27 +1023,17 @@ func (m *Model) statusHints() [][2]string {
 	}
 	switch m.mode {
 	case modeInsert:
-		v := m.input.Value()
-		word := v[strings.LastIndexByte(v, ' ')+1:]
-		if strings.HasPrefix(word, "!") && len(word) > 1 {
-			var hs [][2]string
-			for _, c := range m.app.Bangs.Complete(word) {
-				hs = append(hs, [2]string{c, ""})
-				if len(hs) >= 12 {
-					break
-				}
-			}
-			if len(hs) > 0 {
-				return append([][2]string{{"tab", "complete"}}, hs...)
-			}
-		}
-		return [][2]string{{"enter", "search"}, {"esc", "normal"}, {"tab", "engines"}, {"ctrl+e", "editor"}, {"↑↓", "history"}, {"ctrl+c", "quit"}}
+		return [][2]string{{"enter", "search"}, {"esc", "normal"}, {"!bang", "engines"}, {"tab", "engines"}, {"ctrl+e", "editor"}, {"↑↓", "history"}, {"ctrl+c", "quit"}}
 	case modeDetail:
-		return append([][2]string{{m.keys.first(ActBack), "back"}}, m.keys.hints(ActOpen, ActEdit, ActYankURL, ActYankSnippet, ActHelp)...)
+		// Y (copy code) stays a shortcut but is documented in the ? window.
+		return append([][2]string{{m.keys.first(ActBack), "back"}}, m.keys.hints(ActOpen, ActEdit, ActYankURL, ActHelp)...)
 	case modeHelp:
-		return [][2]string{{m.keys.first(ActBack), "close"}, {"j/k", "scroll"}}
+		return [][2]string{{"?/esc/q", "close"}, {"hjkl", "scroll"}, {"ctrl+d/u", "page"}}
 	}
-	hs := m.keys.hints(ActSearch, ActDetails, ActOpen, ActYankURL, ActYankSnippet, ActEdit)
+	// The bottom line carries only what the current view needs: the result
+	// actions, pane commands, paging and help. Everything else (Y, enter,
+	// tab, ...) is documented in the ? window.
+	hs := m.keys.hints(ActSearch, ActFind, ActOpen, ActYankURL, ActEdit, ActImages)
 	if k := m.keys.first(ActWindow); k != "" {
 		label := "split"
 		if m.multi {
@@ -703,7 +1041,17 @@ func (m *Model) statusHints() [][2]string {
 		}
 		hs = append(hs, [2]string{k, label})
 	}
-	return append(hs, m.keys.hints(ActNextPage, ActPrevPage, ActNextEngine, ActCycleType, ActHelp, ActQuit)...)
+	// In a nix search, shift+tab is the selector the sites put on the page.
+	if kind := m.plan.Query.Kind; kind == engine.KindPackages || kind == engine.KindOptions {
+		if k := m.keys.first(ActNixNext); k != "" {
+			label := "channel"
+			if kind == engine.KindOptions {
+				label = "configuration"
+			}
+			hs = append(hs, [2]string{k, label})
+		}
+	}
+	return append(hs, m.keys.hints(ActNextPage, ActPrevPage, ActHelp, ActQuit)...)
 }
 
 func (m *Model) renderHints(hs [][2]string, avail int) string {

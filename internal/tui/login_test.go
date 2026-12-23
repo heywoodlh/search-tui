@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -184,5 +185,66 @@ func TestLoginPromptRenders(t *testing.T) {
 	r.focus.showHelp("login")
 	if out := r.focus.help.View(); !strings.Contains(out, "github") || !strings.Contains(out, "device flow") {
 		t.Errorf("login help missing providers:\n%s", out)
+	}
+}
+
+// TestLoginRefreshesConfiguredFile checks the whole flow: a *_file the config
+// names is rewritten by :login, and the confirmation names it.
+func TestLoginRefreshesConfiguredFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SEARCH_TUI_AUTH", filepath.Join(dir, "auth.json"))
+	keyFile := filepath.Join(dir, "secrets", "brave-api-key")
+	cfg, err := config.Parse("[engines.brave]\napi_key_file = \"" + filepath.ToSlash(keyFile) + "\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := app.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRoot(a, "", app.PlanOptions{})
+
+	r.execute("login brave")
+	if !r.cmd.active {
+		t.Fatal("prompt did not open")
+	}
+	for _, ch := range "fresh-brave-key" {
+		r.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{ch}})
+	}
+	cmd := r.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("no command returned on submit")
+	}
+	msg, ok := cmd().(loginDoneMsg)
+	if !ok {
+		t.Fatalf("msg = %T", msg)
+	}
+	if msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	r.Update(msg)
+	if r.focus.err != nil {
+		t.Fatalf("login failed: %v", r.focus.err)
+	}
+
+	got, err := os.ReadFile(keyFile)
+	if err != nil {
+		t.Fatalf("the configured api_key_file was not written: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != "fresh-brave-key" {
+		t.Errorf("file = %q", got)
+	}
+	// Windows has no file modes; the product still asks for 0600.
+	if info, err := os.Stat(keyFile); err != nil {
+		t.Fatalf("stat: %v", err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 600", info.Mode().Perm())
+	}
+	if !strings.Contains(filepath.ToSlash(r.focus.flash), filepath.ToSlash(keyFile)) {
+		t.Errorf("flash should name the file it refreshed: %q", r.focus.flash)
+	}
+	// Both sources now agree, and the engine reads the new value.
+	if v := a.Cfg.EngineConfig("brave").CredentialFile("api_key"); filepath.ToSlash(v) != filepath.ToSlash(keyFile) {
+		t.Errorf("CredentialFile = %q", v)
 	}
 }

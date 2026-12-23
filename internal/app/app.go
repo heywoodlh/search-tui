@@ -83,6 +83,13 @@ type Plan struct {
 	Bang    string
 	// Notice explains a fallback to another engine, if one happened.
 	Notice string
+	// FallbackFrom names the engine the user asked for when a fallback
+	// engine produced the results, so paging re-tries that engine instead of
+	// silently switching the pane to the fallback.
+	FallbackFrom string
+	// Challenge is the URL of a bot challenge the engine was redirected to,
+	// so the UI can offer to open it.
+	Challenge string
 }
 
 // PlanOptions are explicit user selections that bangs may override.
@@ -93,6 +100,9 @@ type PlanOptions struct {
 	Limit  int
 	Lang   string
 	Repo   string
+	// Channel and Source pick the nix channel and option source.
+	Channel string
+	Source  string
 }
 
 // Plan resolves bangs, engine and kind for text.
@@ -128,11 +138,20 @@ func (a *App) Plan(text string, o PlanOptions) (Plan, error) {
 			}
 		}
 	}
+	// A trailing "?" asks for an AI summary: the question goes to the engine
+	// without the mark, and engines that have no summary ignore it.
+	question := false
+	if t := strings.TrimSpace(q); strings.HasSuffix(t, "?") {
+		q, question = strings.TrimSpace(strings.TrimSuffix(t, "?")), true
+	}
 	limit := o.Limit
 	if limit <= 0 {
 		limit = a.Cfg.Results
 	}
-	p.Query = engine.Query{Text: q, Kind: kind, Page: max(o.Page, 1), Limit: limit, Lang: o.Lang, Repo: o.Repo}
+	p.Query = engine.Query{
+		Text: q, Kind: kind, Page: max(o.Page, 1), Limit: limit, Lang: o.Lang, Repo: o.Repo,
+		Channel: o.Channel, Source: o.Source, Question: question,
+	}
 	if p.OpenURL != "" {
 		return p, nil
 	}
@@ -161,6 +180,12 @@ func (a *App) Search(ctx context.Context, p *Plan) ([]engine.Result, error) {
 		return nil, fmt.Errorf("empty query")
 	}
 	rs, err := p.Engine.Search(ctx, p.Query)
+	if err != nil {
+		var ce *engine.ChallengeError
+		if errors.As(err, &ce) {
+			p.Challenge = ce.URL
+		}
+	}
 	if err == nil || p.Query.Kind != engine.KindWeb || ctx.Err() != nil {
 		return sanitized(rs), err
 	}
@@ -176,7 +201,12 @@ func (a *App) Search(ctx context.Context, p *Plan) ([]engine.Result, error) {
 	if err2 != nil {
 		return rs, err
 	}
-	p.Notice = fmt.Sprintf("%s failed (%v); showing %s results", p.Engine.Name(), err, fb.Name())
+	notice := fmt.Sprintf("%s failed (%v); showing %s results", p.Engine.Name(), err, fb.Name())
+	if p.Challenge != "" {
+		notice = fmt.Sprintf("%s needs a bot challenge solved; showing %s results", p.Engine.Name(), fb.Name())
+	}
+	p.Notice = notice
+	p.FallbackFrom = p.Engine.Name()
 	p.Engine = fb
 	return sanitized(rs2), nil
 }
@@ -220,6 +250,91 @@ func (a *App) SummarizeExternal(ctx context.Context, query string, rs []engine.R
 	}
 	out, err := summary.External(ctx, a.Cfg.Summary.Command, summary.Prompt(query, ResultDocs(rs)), d)
 	return safe.Text(out), err
+}
+
+// summaryEngine returns the engine configured to answer questions, resolved
+// from [summary] engine, and its name. It returns nil when none is configured
+// or when that engine is unavailable (missing credentials, unknown name), in
+// which case the caller falls back to the engine the search used.
+func (a *App) summaryEngine(p *Plan) (engine.AISummarizer, string) {
+	name := strings.TrimSpace(a.Cfg.Summary.Engine)
+	if name == "" || a.Reg == nil {
+		return nil, ""
+	}
+	e, ok := a.Reg.Get(strings.TrimPrefix(name, "!"))
+	if !ok || e == nil {
+		return nil, ""
+	}
+	s, ok := e.(engine.AISummarizer)
+	if !ok {
+		return nil, ""
+	}
+	return s, e.Name()
+}
+
+// Answer returns the engine's AI summary of a question (a query that ended in
+// "?"), or nil when neither the engine nor a configured summary command can
+// produce one. Failures are silent: the request asked for a summary only if it
+// was available.
+func (a *App) Answer(ctx context.Context, p *Plan, rs []engine.Result) *engine.Answer {
+	if p == nil || !p.Query.Question || p.Engine == nil || strings.TrimSpace(p.Query.Text) == "" {
+		return nil
+	}
+	// An engine configured for summaries answers for any search, so a Kagi
+	// question can be answered by Brave or DuckDuckGo above Kagi's results.
+	if s, name := a.summaryEngine(p); s != nil {
+		q := p.Query
+		q.Page = 1
+		if ans, err := s.Summarize(ctx, q, rs); err == nil && ans != nil && strings.TrimSpace(ans.Text) != "" {
+			if ans.Engine == "" {
+				ans.Engine = name
+			}
+			return ans
+		}
+	}
+	if s, ok := p.Engine.(engine.AISummarizer); ok {
+		if ans, err := s.Summarize(ctx, p.Query, rs); err == nil && ans != nil && strings.TrimSpace(ans.Text) != "" {
+			return ans
+		}
+	}
+	if a.Cfg.Summary.Command == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(a.Cfg.Summary.CommandTimeout)
+	if err != nil {
+		d = time.Minute
+	}
+	out, err := summary.External(ctx, a.Cfg.Summary.Command, QuestionPrompt(p.Query.Text, rs), d)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return nil
+	}
+	ans := &engine.Answer{Text: safe.Text(out), Engine: "summary.command", Model: a.Cfg.Summary.Command}
+	for i, r := range rs {
+		if i >= 5 || r.URL == "" || r.Code != nil {
+			continue
+		}
+		ans.Sources = append(ans.Sources, r.URL)
+	}
+	return ans
+}
+
+// QuestionPrompt builds the prompt for a configured LLM answering a question
+// from the search results.
+func QuestionPrompt(q string, rs []engine.Result) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Answer the question using the search results below. Be brief: two to four sentences, no preamble.\n\nQuestion: %s\n\nResults:\n", q)
+	n := 0
+	for i, r := range rs {
+		if r.Code != nil || strings.TrimSpace(r.Snippet) == "" {
+			continue
+		}
+		n++
+		if n > 8 {
+			break
+		}
+		fmt.Fprintf(&b, "[%d] %s — %s\n", i+1, r.Title, r.Snippet)
+	}
+	return b.String()
 }
 
 // ResultDocs converts results to summariser documents.

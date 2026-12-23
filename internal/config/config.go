@@ -54,6 +54,10 @@ type Config struct {
 type Summary struct {
 	Enabled   *bool `toml:"enabled"`
 	Sentences int   `toml:"sentences"`
+	// Engine names the engine to ask for an answer to a "?" query, whatever
+	// engine the search itself used (e.g. brave answering above Kagi's
+	// results). Without it, the search engine's own summary is used.
+	Engine string `toml:"engine"`
 	// Command is an optional external summariser (for example a local LLM
 	// such as "ollama run llama3.2:1b"). The prompt is written to stdin.
 	Command string `toml:"command"`
@@ -328,8 +332,82 @@ func (c *Config) EngineConfig(name string) *Engine {
 	return e
 }
 
-// Secret resolves a credential from its literal value, environment variable,
-// file, or command (in that order). Results are cached per engine.
+// credentialFile returns the path a credential's *_file resolver names, or ""
+// when the config does not read that credential from a file.
+func (e *Engine) credentialFile(name string) string {
+	if e == nil {
+		return ""
+	}
+	switch name {
+	case "api_key":
+		return e.APIKeyFile
+	case "token":
+		return e.TokenFile
+	case "password":
+		return e.PasswordFile
+	case "cx":
+		return e.CXFile
+	}
+	return ""
+}
+
+// CredentialFile returns the expanded path the config reads a credential from,
+// or "" when it is not configured as a file. :login writes here so the file it
+// would otherwise be shadowed by stays current.
+func (e *Engine) CredentialFile(name string) string {
+	p := strings.TrimSpace(e.credentialFile(name))
+	if p == "" {
+		return ""
+	}
+	return ExpandHome(p)
+}
+
+// WriteCredentialFile replaces a credential file with value, keeping it 0600.
+// A symlink is written through (so a dotfiles target is updated in place); a
+// regular file is replaced atomically.
+func WriteCredentialFile(path, value string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	path = ExpandHome(path)
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		// Writing through the link keeps the link itself, but a link into the
+		// read-only Nix store cannot be written and reports that plainly.
+		if err := os.WriteFile(path, []byte(value+"\n"), 0o600); err != nil {
+			return fmt.Errorf("%s: %w (it is a symlink; point *_file at a writable file)", path, err)
+		}
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("%s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".cred-*")
+	if err != nil {
+		return fmt.Errorf("%s: %w", filepath.Dir(path), err)
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := tmp.WriteString(value + "\n"); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// Secret resolves a credential. A literal value in the config wins, then a
+// credential saved by :login, then the environment, file or command
+// resolvers; results are cached per engine.
 func (e *Engine) Secret(ctx context.Context, name string) (string, error) {
 	if e == nil {
 		return "", nil
@@ -350,14 +428,19 @@ func (e *Engine) Secret(ctx context.Context, name string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown credential %q", name)
 	}
-	v, err := resolveSecret(ctx, lit, env, file, cmd)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", name, err)
+	v := lit
+	if v == "" {
+		// A credential saved by :login is a newer explicit choice than the
+		// config's resolvers, so it is consulted before them: a stale
+		// token_file would otherwise shadow the login the user just ran.
+		v = Credential(e.key, name)
 	}
 	if v == "" {
-		// Credentials saved by :login are the last resort, so an explicit
-		// config value always wins over the central auth file.
-		v = Credential(e.key, name)
+		var err error
+		v, err = resolveSecret(ctx, "", env, file, cmd)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", name, err)
+		}
 	}
 	e.secrets.Store(name, v)
 	return v, nil

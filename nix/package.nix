@@ -20,7 +20,7 @@ buildGoModule {
 
   # Updated whenever go.mod/go.sum change (`nix build .#search-tui` reports the
   # expected hash on mismatch).
-  vendorHash = "sha256-yMTioKPzxE1/sDfseLFbry3Q8OqzGBGg2c8UD8X9POM=";
+  vendorHash = "sha256-qyqGeyAd3Mc/zgGBmnn4DJ5GBPXpaVl+l53ldmkqOxk=";
 
   subPackages = [ "cmd/search" ];
 

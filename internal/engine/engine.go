@@ -21,12 +21,17 @@ const (
 	KindCode   Kind = "code"
 	KindRepos  Kind = "repos"
 	KindIssues Kind = "issues"
+	// KindPackages and KindOptions search nixpkgs through search.nixos.org.
+	KindPackages Kind = "packages"
+	KindOptions  Kind = "options"
+	// KindImages searches image indexes; results carry a thumbnail.
+	KindImages Kind = "images"
 )
 
 // ParseKind validates a kind string.
 func ParseKind(s string) (Kind, error) {
 	switch k := Kind(strings.ToLower(strings.TrimSpace(s))); k {
-	case KindWeb, KindCode, KindRepos, KindIssues:
+	case KindWeb, KindCode, KindRepos, KindIssues, KindPackages, KindOptions, KindImages:
 		return k, nil
 	case "":
 		return KindWeb, nil
@@ -34,12 +39,18 @@ func ParseKind(s string) (Kind, error) {
 		return KindRepos, nil
 	case "issue", "prs", "pr":
 		return KindIssues, nil
+	case "package", "pkg", "pkgs", "nix", "nixpkgs":
+		return KindPackages, nil
+	case "option", "opts", "nixopts":
+		return KindOptions, nil
+	case "image", "img", "pictures":
+		return KindImages, nil
 	}
-	return "", fmt.Errorf("unknown search type %q (want web, code, repos or issues)", s)
+	return "", fmt.Errorf("unknown search type %q (want web, code, repos, issues, packages, options or images)", s)
 }
 
 // Kinds lists all kinds in display order.
-var Kinds = []Kind{KindWeb, KindCode, KindRepos, KindIssues}
+var Kinds = []Kind{KindWeb, KindCode, KindRepos, KindIssues, KindPackages, KindOptions, KindImages}
 
 // Query describes a search request.
 type Query struct {
@@ -51,6 +62,13 @@ type Query struct {
 	// own qualifier syntax.
 	Lang string
 	Repo string
+	// Channel and Source select the nixpkgs channel and the option source
+	// (nixos, home-manager, nix-darwin) for the nix searches.
+	Channel string
+	Source  string
+	// Question is set when the query ended in "?": engines that offer an AI
+	// summary answer it for the cleaned Text.
+	Question bool
 }
 
 // Result is a single search hit.
@@ -62,6 +80,30 @@ type Result struct {
 	// Meta is a short secondary line (stars, score, date...).
 	Meta string     `json:"meta,omitempty"`
 	Code *CodeMatch `json:"code,omitempty"`
+	// Details are extra labelled rows shown when the result is selected
+	// (nix packages and options, images). They expand in place: no second
+	// view is needed to read them.
+	Details []Detail `json:"details,omitempty"`
+	// Image is set for image results.
+	Image *Image `json:"image,omitempty"`
+}
+
+// Detail is one labelled fact about a result.
+type Detail struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// Image carries the picture behind an image result.
+type Image struct {
+	// Full is the image itself; Thumb is the small preview.
+	Full      string `json:"full,omitempty"`
+	Thumb     string `json:"thumb,omitempty"`
+	Width     int    `json:"width,omitempty"`
+	Height    int    `json:"height,omitempty"`
+	Format    string `json:"format,omitempty"`
+	Source    string `json:"source,omitempty"` // site the image was found on
+	PageTitle string `json:"page_title,omitempty"`
 }
 
 // CodeMatch carries code-search details for a result.
@@ -109,6 +151,26 @@ type AuthError struct {
 
 func (e *AuthError) Error() string {
 	return fmt.Sprintf("%s requires credentials: %s", e.Engine, e.Hint)
+}
+
+// ChallengeError reports a bot challenge (a CAPTCHA or an interstitial) that
+// only a human in a browser can pass. URL is where the provider sent the
+// request, so the user can open it and clear the challenge.
+type ChallengeError struct {
+	Engine string
+	URL    string
+	Hint   string
+}
+
+func (e *ChallengeError) Error() string {
+	msg := e.Engine + " served a bot challenge"
+	if e.Hint != "" {
+		msg += " (" + e.Hint + ")"
+	}
+	if e.URL != "" {
+		msg += "; solve it in a browser at " + e.URL
+	}
+	return msg
 }
 
 // Info describes an engine for listings.
@@ -197,6 +259,22 @@ func (r *Registry) add(info Info, e Engine, extra []string) {
 	}
 }
 
+// Set registers or replaces an engine under name, keeping any metadata it
+// already had. Config-loaded engines come from NewRegistry; this is for tests
+// and for embedders that wrap an engine. A name that is not yet known gets a
+// minimal Info so it can still be looked up and displayed.
+func (r *Registry) Set(name string, e Engine) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" || e == nil {
+		return
+	}
+	if _, ok := r.infos[name]; !ok {
+		r.infos[name] = Info{Name: name, Kinds: e.Kinds()}
+	}
+	r.engines[name] = e
+	r.aliases[name] = name
+}
+
 // Client returns the shared HTTP client.
 func (r *Registry) Client() *Client { return r.client }
 
@@ -214,7 +292,18 @@ func (r *Registry) Get(name string) (Engine, bool) {
 func (r *Registry) Resolve(name string, kind Kind) (Engine, Kind, error) {
 	if name == "" {
 		name = r.cfg.DefaultEngine
-		if kind == KindCode || kind == KindRepos || kind == KindIssues {
+		switch kind {
+		case KindPackages, KindOptions, KindImages:
+			// The nix kinds belong to one engine each, and the configured
+			// default engine (often a paid web search) does not serve them.
+			// Images are different: many web engines do, so keep the default
+			// when it can and fall back to the images engine when it cannot.
+			if e, ok := r.Get(name); !ok || !e.Supports(kind) {
+				if def := r.defaultEngineFor(kind); def != "" {
+					name = def
+				}
+			}
+		case KindCode, KindRepos, KindIssues:
 			if e, ok := r.Get(name); !ok || !e.Supports(kind) {
 				name = r.DefaultCodeEngine()
 			}
@@ -225,11 +314,57 @@ func (r *Registry) Resolve(name string, kind Kind) (Engine, Kind, error) {
 		return nil, kind, fmt.Errorf("unknown engine %q (try --list-engines)", name)
 	}
 	if !e.Supports(kind) {
+		// A kind the named engine cannot search is served by the engine that
+		// owns it (nix packages, options, images) instead of silently
+		// returning that engine's primary kind.
+		if def := r.defaultEngineFor(kind); def != "" && def != e.Name() {
+			if alt, ok := r.engines[def]; ok {
+				return alt, kind, nil
+			}
+		}
 		if ks := e.Kinds(); len(ks) > 0 {
 			return e, ks[0], nil
 		}
 	}
 	return e, kind, nil
+}
+
+// defaultEngineFor names the built-in engine that serves kind, or "".
+func (r *Registry) defaultEngineFor(kind Kind) string {
+	var names []string
+	switch kind {
+	case KindPackages:
+		names = []string{"nixpkgs"}
+	case KindOptions:
+		names = []string{"nixpkgs:configuration"}
+	case KindImages:
+		names = []string{"bing", "duckduckgo", "google", "brave", "kagi", "searxng"}
+	case KindCode, KindRepos, KindIssues:
+		names = []string{r.DefaultCodeEngine()}
+	default:
+		return ""
+	}
+	for _, n := range names {
+		if e, ok := r.engines[n]; ok && e.Supports(kind) {
+			return n
+		}
+	}
+	return ""
+}
+
+// ImagesEngine picks the engine that searches images: name when it can and
+// needs no credentials of its own (an image search is often not included in a
+// paid plan), otherwise the first engine that can.
+func (r *Registry) ImagesEngine(name string) (Engine, bool) {
+	if e, ok := r.Get(name); ok && e.Supports(KindImages) && r.Info(e.Name()).Auth != "required" {
+		return e, true
+	}
+	if def := r.defaultEngineFor(KindImages); def != "" {
+		if e, ok := r.engines[def]; ok {
+			return e, true
+		}
+	}
+	return nil, false
 }
 
 // DefaultCodeEngine picks the configured or best available code engine.
@@ -354,6 +489,14 @@ func (r *Result) Sanitize() {
 	r.Snippet = safe.Line(r.Snippet)
 	r.Engine = safe.Line(r.Engine)
 	r.Meta = safe.Line(r.Meta)
+	for i := range r.Details {
+		r.Details[i].Label = safe.Line(r.Details[i].Label)
+		r.Details[i].Value = safe.Line(r.Details[i].Value)
+	}
+	if im := r.Image; im != nil {
+		im.Full, im.Thumb = safe.Line(im.Full), safe.Line(im.Thumb)
+		im.Format, im.Source, im.PageTitle = safe.Line(im.Format), safe.Line(im.Source), safe.Line(im.PageTitle)
+	}
 	if c := r.Code; c != nil {
 		c.Repo, c.Path, c.Ref, c.Language = safe.Line(c.Repo), safe.Line(c.Path), safe.Line(c.Ref), safe.Line(c.Language)
 		for i := range c.Fragments {

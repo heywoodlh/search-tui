@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 func testModel(t *testing.T) *Model {
 	t.Helper()
+	t.Setenv("SEARCH_TUI_AUTH", filepath.Join(t.TempDir(), "auth.json"))
 	a, err := app.New(config.Default())
 	if err != nil {
 		t.Fatal(err)
@@ -186,9 +188,9 @@ func TestNavigation(t *testing.T) {
 	if m.mode != modeHelp {
 		t.Error("? should open help")
 	}
-	send(m, kp("?"), kp("/"))
+	send(m, kp("?"), kp("ctrl+l"))
 	if m.mode != modeInsert {
-		t.Error("/ should enter insert mode")
+		t.Error("ctrl+l should enter insert mode")
 	}
 }
 
@@ -249,9 +251,9 @@ func TestEscBackChain(t *testing.T) {
 	m.setResults([]engine.Result{{Title: "A", URL: "https://a"}})
 	plan, _ := m.app.Plan("x", app.PlanOptions{})
 	m.plan = plan
-	send(m, kp("/"))
+	send(m, kp("ctrl+l"))
 	if m.mode != modeInsert {
-		t.Fatal("/ should focus the search bar")
+		t.Fatal("ctrl+l should focus the search bar")
 	}
 	send(m, kp("esc"))
 	if m.mode != modeNormal || len(m.results) != 1 {

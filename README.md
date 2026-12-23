@@ -26,9 +26,9 @@ search -E                                # write the query in $EDITOR
   output for scripts.
 - **Engines:** DuckDuckGo (the default, no key needed), Google, Bing, Kagi,
   Brave, Mojeek, SearXNG, Wikipedia, Stack Overflow, Hacker News, GitHub,
-  GitLab, Sourcegraph and Codeberg/Gitea/Forgejo. You can add custom
-  URL, JSON-API or HTML-scraping engines. If a web search fails, a fallback
-  engine is tried.
+  GitLab, Sourcegraph, Codeberg/Gitea/Forgejo, `nixpkgs` (packages) and
+  `nixpkgs:configuration` (NixOS/Home Manager/nix-darwin options). You can add custom URL, JSON-API or
+  HTML-scraping engines. If a web search fails, a fallback engine is tried.
 - **Bangs:** `!g`, `!ddg`, `!b`, `!k`, `!w`, `!so`, `!gh`, `!ghc` (GitHub
   code), `!sg` and so on. URL bangs (`!yt`, `!aw`, `!nix`, `!hm`, `!mdn` and
   about 40 more) open in your browser. A bare `!` is "I'm feeling lucky". In
@@ -37,6 +37,27 @@ search -E                                # write the query in $EDITOR
   no key) with `--lang` and `--repo` filters. Results show line-numbered
   fragments. `Y` copies the code, and `e` opens the **full file** in
   `$EDITOR` at the matching line.
+- **Nix searches:** `--type packages` (or `!nixpkgs`) searches nixpkgs and
+  `--type options` (or `!nixopt`) searches NixOS, Home Manager and nix-darwin
+  options, straight from the index behind `search.nixos.org`. The selected
+  result expands in place with the details the site shows — version, license,
+  homepage, platforms, maintainers and an install command, or an option's
+  type, default, example and the file that declares it. `shift+tab` steps
+  through the channels of a package search and the option sources of a
+  configuration search, like the selectors on the site.
+- **Image search:** `I` turns the current query into an image search (and back
+  again). Every result is a thumbnail drawn in the terminal beside its size,
+  format and source page; the selected one opens full size in the details, and
+  `o` opens the image itself.
+- **AI summaries:** end a query with `?` and it is answered above the results,
+  the way Kagi's search page does it. `summary.engine` names the engine that
+  answers, so a Kagi search can be answered by Brave (its Answers API, part of
+  the Answers plan) or DuckDuckGo (instant answers) while the results below
+  stay Kagi's; without it
+  the search engine's own summary is used, if it has one. A configured
+  `summary.command` — a local LLM, for example — answers when no engine can.
+  Where none of them can, the `?` is ignored and the results are shown alone.
+  Kagi's own summary is a page feature with no API, so it cannot be fetched.
 - **Page summaries on your device:** opening a web result's details fetches
   that page, extracts readable text and summarises it. It uses no model and no
   network, and runs in milliseconds on weak hardware. Inline output can also
@@ -159,7 +180,9 @@ search [flags] <query...>    search inline
 
   -e, --engine NAME     engine name or bang alias (ddg, g, b, k, gh, sg, ...)
   -c, --code            code search (default_code_engine unless --engine supports code)
-  -t, --type TYPE       web | code | repos | issues
+  -t, --type TYPE       web | code | repos | issues | packages | options | images
+      --channel NAME    nix channel for packages/options (unstable, 26.11, ...)
+      --source NAME     option source: nixos | home-manager | nix-darwin
   -l, --lang LANG       code language filter        -r, --repo OWNER/NAME
   -n, --limit N         number of results           -p, --page N
   -s, --summary         print the summary           --no-summary
@@ -185,7 +208,8 @@ result numbers fail rather than printing an empty value.
 
 | Keys | Action |
 | --- | --- |
-| `/`, `i`, `ctrl+l` | jump to the search bar to edit the query (like a browser URL bar) |
+| `i`, `ctrl+l` | jump to the search bar to edit the query (like a browser URL bar) |
+| `/` | search what is on screen: the result list, or the page open in the details (`n`/`N` move between matches, `esc` clears) |
 | `enter`, `l`, `→`, `space` | show details; web pages are fetched and summarised automatically |
 | `j`/`k`, `↓`/`↑` | move down/up, or scroll |
 | `gg`/`G`, `home`/`end` | first/last result; with a count (`5G`, `5gg`), result N |
@@ -196,13 +220,14 @@ result numbers fail rather than printing an empty value.
 | `y` / `Y` / `M` | copy the URL / snippet or code / Markdown link |
 | `e` | open the result in `$EDITOR` (page as Markdown, or the full code file at the matching line) |
 | `E` | open all results as Markdown in `$EDITOR` |
-| `n`/`p`, `]`/`[` | next/previous results page (`N` also goes back) |
+| `n`/`p` | next/previous results page (`N` also goes back) |
+| `I` | image search for the query (press again for web results) |
+| `shift+tab` | next nix channel (packages) or configuration source (options) |
 | `H` / `L` | search history: back / forward (results are restored, not re-fetched) |
 | `tab` / `shift+tab` | engine picker dropdown (see below) |
-| `t` | cycle search type (web → code → repos → issues) |
 | `ctrl+e`, `c` | compose the query in `$EDITOR` |
 | `r` | re-run the search |
-| `?` | help (all bindings, commands and bangs) |
+| `?` | help in a floating window over the results (all bindings, commands and bangs); `?`, `q` or `esc` closes it |
 | `:` | command line (see below) |
 | `v` / `V` | visual mode: select text in the details, `y` copies it |
 | `f` / `F` | hints: label visible results; type a label to jump to it / open it |
@@ -210,10 +235,12 @@ result numbers fail rather than printing an empty value.
 | `ctrl+w` … | pane commands (see below) |
 | `q` / `ctrl+c` | close the pane (quit when it is the last one) / quit |
 
-In insert mode, `enter` searches, `esc` returns to the results, `tab`
-completes a `!bang` (or opens the engine picker), `↑`/`↓` move through
-history and `ctrl+e` opens `$EDITOR`. The TUI starts in normal mode, as do new
-panes and tabs; press `/` or `i` to edit a query. The active mode appears once
+In insert mode, `enter` searches, `esc` returns to the results, `↑`/`↓` move
+through history and `ctrl+e` opens `$EDITOR`. Typing `!` opens a dropdown of
+matching bangs (`!g` lists GitHub, GitLab, Google, …), which `↑`/`↓` and
+`tab`/`enter` complete; `tab` with no bang opens the engine picker. The TUI
+starts in normal mode, as do new panes and tabs; press `ctrl+l` or `i` to edit
+a query. The active mode appears once
 at the bottom left of the whole application; the focused pane's full border is
 highlighted.
 Bing sometimes serves the same HTML results for a requested next page; the
@@ -297,7 +324,8 @@ abbreviations work (`:sp`, `:vs`, `:tabn`). `:N` jumps to result N.
 | `:vert[ical]`, `:abo[veleft]`, `:bel[owright]`, `:tab` | modifiers: `:vert new rust`, `:abo split`, `:tab split` |
 | `:tabnew [query]`, `:tabc[lose]`, `:tabo[nly]` | new tab / close tab / close other tabs |
 | `:tabn[ext] [N]`, `:tabp[revious]`, `:tabfir[st]`, `:tabl[ast]`, `:tabm[ove] [N]` | tab navigation and ordering |
-| `:s[earch] {query}`, `:eng[ine] [name]`, `:ty[pe] [kind]` | search / switch engine (picker without a name) / set the type |
+| `:s[earch] {query}`, `:eng[ine] [name]`, `:ty[pe] [kind]` | search / switch engine (picker without a name) / set the type (`web`, `code`, `repos`, `issues`, `packages`, `options`, `images`) |
+| `:chan[nel] [name]`, `:sou[rce] [name]`, `:ima[ges] [query]`, `:fin[d] [pattern]` | nix channel, option source, image search, search this view |
 | `:pa[ge] N`, `:n[ext]`, `:prev[ious]`, `:ref[resh]`, `:wel[come]` | pages / re-run / back to the start page |
 | `:o[pen] [N]`, `:ya[nk] [N]`, `:co[py] [N]`, `:e[dit] [N]`, `:sum[marise] [N]` | act on result N (default: the selected one) |
 | `:exp[ort]`, `:comp[ose]` | all results as Markdown in `$EDITOR` / write the query in `$EDITOR` |
@@ -382,15 +410,25 @@ required, and `tab` completes provider names.
 
 `:help login` shows the same list, with the notes below, inside the TUI.
 
+A credential saved by `:login` is written to `auth.json` **and** to any
+`token_file`, `api_key_file`, `password_file` or `cx_file` the engine's config
+names, so the file is refreshed rather than left stale (a literal value in the
+config still wins, and a symlink is written through rather than replaced). A
+`*_command` cannot be rewritten; it stays as a fallback for engines without a
+saved credential. Saving to `auth.json` happens first, so a file that cannot be
+written is reported without losing the login.
+
 - **Kagi** — accepts either credential and detects which one you pasted:
   - a **Session Link** (`Settings → Account`) uses your existing Kagi plan,
     costs nothing extra, and is the way to search with a subscription instead
     of paying for the API. It is unofficial — Kagi documents Session Links for
     private browser sessions, not for machine access — and it reads the no-JS
     HTML interface, so a markup change or a bot challenge can break it. Kagi
-    puts a Turnstile challenge in front of that interface on some networks; the
-    login says so when its check is challenged, and the first search reports
-    the same thing.
+    puts a Turnstile challenge in front of that interface on some networks; when
+    a search is redirected into one, the error carries the challenge URL (`O`
+    opens it in the TUI, and the CLI prints it) so it can be cleared in a
+    browser. Note that a challenge is per client, so a solved browser session
+    does not always unblock the app — an API key always works.
   - an **API key** (`kagi.com/settings/api`) uses the official v1 Search API
     and is billed separately at ~$12 per 1,000 requests.
   `:login kagi` probes the API first, so a key is recognised immediately; a

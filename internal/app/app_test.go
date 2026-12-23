@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -14,6 +15,9 @@ import (
 
 func newApp(t *testing.T, toml string) *App {
 	t.Helper()
+	// Keep the developer's real ~/.config/search-tui/auth.json out of the
+	// fixtures: a :login there would make an engine "configured".
+	t.Setenv("SEARCH_TUI_AUTH", filepath.Join(t.TempDir(), "auth.json"))
 	cfg, err := config.Parse(toml)
 	if err != nil {
 		t.Fatal(err)

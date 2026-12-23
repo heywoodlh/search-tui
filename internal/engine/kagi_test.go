@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,6 +134,32 @@ func TestKagiTokenFallsBackToHTML(t *testing.T) {
 	}
 }
 
+// TestKagiQuotaErrorFallsBackToHTML covers a Search API key that is over its
+// allowance: the API refuses with a usage-limit error (not an auth error), and
+// the subscription's HTML interface still answers, which is what keeps paging
+// and AI summaries working on such an account.
+func TestKagiQuotaErrorFallsBackToHTML(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":null,"errors":[{"code":"general.usage_limit","message":"API usage limits are temporarily unsupported."}]}`))
+	}))
+	defer api.Close()
+	html := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body><div class="search-result"><a class="__sri_title_link" href="https://html.example">From HTML</a></div></body></html>`))
+	}))
+	defer html.Close()
+
+	k := newKagiEngine(t, &config.Engine{APIKey: "spent-key"}, api.URL, html.URL)
+	rs, err := k.Search(context.Background(), Query{Text: "q"})
+	if err != nil {
+		t.Fatalf("a quota error should fall back to the HTML interface: %v", err)
+	}
+	if len(rs) != 1 || rs[0].URL != "https://html.example" {
+		t.Errorf("results = %+v", rs)
+	}
+}
+
 // TestKagiRejectedKeyIsAuthError checks the message users see for a bad key.
 func TestKagiRejectedKeyIsAuthError(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -239,15 +266,23 @@ func TestIsSessionLink(t *testing.T) {
 	}
 }
 
-// TestKagiChallengeIsAuthError checks that a bot-challenge page is reported as
-// an authentication problem, not as an empty result set.
-func TestKagiChallengeIsAuthError(t *testing.T) {
+// TestKagiChallengeCarriesTheURL checks that a bot challenge is reported as a
+// challenge (not an empty result set) and that the error carries the URL the
+// user has to open to clear it.
+func TestKagiChallengeCarriesTheURL(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"errors":[{"code":"general.invalid_token","message":"bad"}]}`))
 	}))
 	defer api.Close()
+	var challenged string
 	html := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/turnstile" {
+			// Kagi answers with a redirect into its challenge page.
+			http.Redirect(w, r, "/turnstile?r="+url.QueryEscape(r.URL.String()), http.StatusFound)
+			return
+		}
+		challenged = r.URL.Path
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte(`<html><head><title>Kagi Search</title></head><body>
 			<div>Please complete the turnstile challenge to continue.</div></body></html>`))
@@ -256,8 +291,17 @@ func TestKagiChallengeIsAuthError(t *testing.T) {
 
 	k := newKagiEngine(t, &config.Engine{Token: "session-token"}, api.URL, html.URL)
 	_, err := k.Search(context.Background(), Query{Text: "q"})
-	var ae *AuthError
-	if !errors.As(err, &ae) {
-		t.Fatalf("want AuthError, got %v", err)
+	var ce *ChallengeError
+	if !errors.As(err, &ce) {
+		t.Fatalf("want ChallengeError, got %v", err)
+	}
+	if challenged != "/turnstile" {
+		t.Errorf("the challenge page was not reached: %q", challenged)
+	}
+	if !strings.Contains(ce.URL, "/turnstile?r=") {
+		t.Errorf("challenge URL = %q, want the page Kagi redirected to", ce.URL)
+	}
+	if !strings.Contains(err.Error(), "/turnstile") {
+		t.Errorf("the message should include the URL: %v", err)
 	}
 }

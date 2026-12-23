@@ -63,6 +63,11 @@ func (b *base) region(def string) string {
 type DuckDuckGo struct {
 	base
 	safe string
+	// vqdURL and imageURL override the image endpoints in tests, iaURL the
+	// instant-answer endpoint.
+	vqdURL   string
+	imageURL string
+	iaURL    string
 }
 
 func (d *DuckDuckGo) SearchURL(q Query) string {
@@ -70,6 +75,9 @@ func (d *DuckDuckGo) SearchURL(q Query) string {
 }
 
 func (d *DuckDuckGo) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return d.images(ctx, q)
+	}
 	form := url.Values{"q": {q.Text}}
 	if r := d.region(""); r != "" {
 		form.Set("kl", r)
@@ -209,6 +217,8 @@ func ddgUnwrap(href string) string {
 type Bing struct {
 	base
 	safe string
+	// imagesURL overrides the image endpoint in tests.
+	imagesURL string
 }
 
 func (b *Bing) SearchURL(q Query) string {
@@ -216,6 +226,9 @@ func (b *Bing) SearchURL(q Query) string {
 }
 
 func (b *Bing) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return b.images(ctx, q)
+	}
 	v := url.Values{"q": {q.Text}, "setlang": {"en-US"}, "form": {"QBLH"}}
 	if r := b.region(""); r != "" {
 		v.Set("cc", r)
@@ -296,6 +309,9 @@ func (g *Google) SearchURL(q Query) string {
 }
 
 func (g *Google) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return g.images(ctx, q)
+	}
 	key, err := g.cfg.Secret(ctx, "api_key")
 	if err != nil {
 		return nil, err
@@ -363,6 +379,9 @@ func (k *Kagi) SearchURL(q Query) string {
 }
 
 func (k *Kagi) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return k.images(ctx, q)
+	}
 	key, err := k.cfg.Secret(ctx, "api_key")
 	if err != nil {
 		return nil, err
@@ -379,11 +398,17 @@ func (k *Kagi) Search(ctx context.Context, q Query) ([]Result, error) {
 		// A Session Link is a URL and people paste it into api_key, which is
 		// the documented Kagi credential. The Search API cannot use it, but
 		// the HTML interface can, so keep searching on the subscription
-		// instead of failing with a hint the user cannot act on.
-		if !isAuthErr(err) || !isSessionLink(key) {
+		// instead of failing with a hint the user cannot act on. An API key
+		// that is over its quota (or otherwise refused) can fall back the
+		// same way, and that fallback is what makes paging work when the API
+		// itself will not answer.
+		if !isAuthErr(err) && !isSessionLink(key) && !isQuotaErr(err) {
 			return nil, err
 		}
-		return k.html(ctx, q, kagiToken(key))
+		if rs, herr := k.html(ctx, q, kagiToken(key)); herr == nil {
+			return rs, nil
+		}
+		return nil, err
 	}
 	if tok == "" {
 		return nil, &AuthError{Engine: "kagi", Hint: "api_key (Search API) or token (Session Link token)"}
@@ -397,7 +422,7 @@ func (k *Kagi) Search(ctx context.Context, q Query) ([]Result, error) {
 	if !session {
 		if rs, err := k.api(ctx, q, tok); err == nil {
 			return rs, nil
-		} else if !isAuthErr(err) {
+		} else if !isAuthErr(err) && !isQuotaErr(err) {
 			return nil, err
 		}
 	}
@@ -406,7 +431,8 @@ func (k *Kagi) Search(ctx context.Context, q Query) ([]Result, error) {
 
 // html scrapes the no-JS interface with a Session Link token. Kagi fronts it
 // with a bot challenge, so a rejected token or a challenge page is reported as
-// an authentication problem rather than "no results".
+// an authentication problem rather than "no results" — and a challenge also
+// carries the URL it redirected to, so the user can open it and clear it.
 func (k *Kagi) html(ctx context.Context, q Query, tok string) ([]Result, error) {
 	v := url.Values{"q": {q.Text}}
 	if p := pageOf(q); p > 1 {
@@ -416,15 +442,14 @@ func (k *Kagi) html(ctx context.Context, q Query, tok string) ([]Result, error) 
 	if endpoint == "" {
 		endpoint = "https://kagi.com/html/search"
 	}
-	doc, err := k.client.Doc(ctx, Request{
-		URL: endpoint + "?" + v.Encode(),
-		Headers: k.headers(map[string]string{
-			"Cookie": "kagi_session=" + tok,
-			// The official browser extension authenticates with this header
-			// instead of a cookie; sending both covers both front ends.
-			"X-Kagi-Authorization": tok,
-		}),
+	body, _, final, err := k.client.DoFinal(ctx, Request{
+		URL:     endpoint + "?" + v.Encode(),
+		Headers: k.kagiHeaders(tok),
 	})
+	if err != nil {
+		return nil, err
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
 	if err != nil {
 		return nil, err
 	}
@@ -436,13 +461,24 @@ func (k *Kagi) html(ctx context.Context, q Query, tok string) ([]Result, error) 
 		if href == "" || title == "" || !strings.HasPrefix(href, "http") {
 			return
 		}
-		snip := CleanText(s.Find(".__sri-desc, .__sri-body").First().Text())
-		rs = append(rs, Result{Title: title, URL: href, Snippet: snip, Engine: k.name})
+		// The "Summarize" affordance lives inside the description; drop it so
+		// it does not end up in the snippet.
+		snip := s.Find(".__sri-desc, .__sri-body").First().Clone()
+		snip.Find(".summarize-link, ._0_summarize_page, script, style").Remove()
+		rs = append(rs, Result{Title: title, URL: href, Snippet: CleanText(snip.Text()), Engine: k.name})
 	})
 	if len(rs) == 0 {
 		page := strings.ToLower(doc.Find("title").Text() + doc.Text())
-		if strings.Contains(page, "turnstile") || strings.Contains(page, "captcha") || strings.Contains(page, "challenge") {
-			return nil, &AuthError{Engine: "kagi", Hint: "Kagi put a bot challenge in front of the HTML interface, so a Session Link cannot be used from this network; set api_key to a Search API key (kagi.com/settings/api, billed per query) or search in a browser"}
+		if isChallengePage(page) {
+			u := ""
+			if final != nil {
+				u = final.String()
+			}
+			return nil, &ChallengeError{
+				Engine: "kagi",
+				URL:    u,
+				Hint:   "open the challenge in a browser, solve it, then retry",
+			}
 		}
 		if strings.Contains(page, "sign in") || strings.Contains(page, "login") || strings.Contains(page, "welcome") {
 			return nil, &AuthError{Engine: "kagi", Hint: "the Session Link token was rejected; copy a fresh one from kagi.com/settings → Account (signing in again invalidates the old link)"}
@@ -450,6 +486,25 @@ func (k *Kagi) html(ctx context.Context, q Query, tok string) ([]Result, error) 
 		return nil, errors.New("kagi returned no parseable results (is the session token valid?)")
 	}
 	return trimResults(rs, limitOf(q, 20)), nil
+}
+
+// kagiHeaders authenticates both of Kagi's front ends with one token: the
+// browser session cookie and the extension's authorization header.
+func (k *Kagi) kagiHeaders(tok string) map[string]string {
+	return k.headers(map[string]string{
+		"Cookie":               "kagi_session=" + tok,
+		"X-Kagi-Authorization": tok,
+	})
+}
+
+// isChallengePage reports a bot challenge or CAPTCHA interstitial.
+func isChallengePage(text string) bool {
+	for _, s := range []string{"turnstile", "captcha", "challenge", "verify you are human", "are you a robot"} {
+		if strings.Contains(text, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // isSessionLink reports whether a credential is a Session Link URL (rather
@@ -481,6 +536,21 @@ func isAuthErr(err error) bool {
 		}
 		if he.Status == http.StatusBadRequest &&
 			(strings.Contains(he.Body, "invalid_token") || strings.Contains(he.Body, "unauthorized")) {
+			return true
+		}
+	}
+	return false
+}
+
+// isQuotaErr reports whether Kagi refused the call because the credential has
+// no API allowance left; the HTML interface can still work in that case.
+func isQuotaErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{"usage limit", "usage_limit", "quota", "credit"} {
+		if strings.Contains(msg, s) {
 			return true
 		}
 	}
@@ -567,6 +637,8 @@ func (k *Kagi) api(ctx context.Context, q Query, key string) ([]Result, error) {
 type Brave struct {
 	base
 	safe string
+	// summarizeURL overrides the summarizer endpoint in tests.
+	summarizeURL string
 }
 
 func (b *Brave) SearchURL(q Query) string {
@@ -574,6 +646,9 @@ func (b *Brave) SearchURL(q Query) string {
 }
 
 func (b *Brave) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return b.images(ctx, q)
+	}
 	key, err := b.cfg.Secret(ctx, "api_key")
 	if err != nil {
 		return nil, err
@@ -695,6 +770,9 @@ func (s *SearXNG) SearchURL(q Query) string {
 }
 
 func (s *SearXNG) Search(ctx context.Context, q Query) ([]Result, error) {
+	if q.Kind == KindImages {
+		return s.images(ctx, q)
+	}
 	if s.cfg.BaseURL == "" {
 		return nil, &AuthError{Engine: s.name, Hint: "set base_url to a SearXNG instance with the json format enabled"}
 	}
