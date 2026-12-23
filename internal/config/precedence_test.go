@@ -65,6 +65,7 @@ func TestLoginWinsOverConfigResolvers(t *testing.T) {
 func TestCredentialFileExpandsHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // what os.UserHomeDir reads on Windows
 	e := &Engine{TokenFile: "~/.config/kagi/session-token"}
 	want := filepath.Join(home, ".config/kagi/session-token")
 	if got := e.CredentialFile("token"); got != want {

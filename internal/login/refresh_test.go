@@ -3,6 +3,7 @@ package login
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ func TestSaveRefreshesCredentialFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SEARCH_TUI_AUTH", filepath.Join(dir, "auth.json"))
 	tokFile := filepath.Join(dir, "kagi", "session-token")
-	cfg, err := config.Parse("default_engine = \"kagi\"\n[engines.kagi]\ntoken_file = \"" + tokFile + "\"\n")
+	cfg, err := config.Parse("default_engine = \"kagi\"\n[engines.kagi]\ntoken_file = \"" + filepath.ToSlash(tokFile) + "\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +35,7 @@ func TestSaveRefreshesCredentialFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(written) != 1 || written[0] != tokFile {
+	if len(written) != 1 || !samePath(written[0], tokFile) {
 		t.Errorf("written = %v, want [%s]", written, tokFile)
 	}
 	got, err := os.ReadFile(tokFile)
@@ -48,13 +49,16 @@ func TestSaveRefreshesCredentialFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("mode = %o, want 600", perm)
+	// Windows has no file modes; the product still asks for 0600.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("mode = %o, want 600", perm)
+		}
 	}
 
 	// The engine now reads the new value from the file as well as from auth.
 	ec := cfg.EngineConfig("kagi")
-	if v := ec.CredentialFile("token"); v != tokFile {
+	if v := ec.CredentialFile("token"); !samePath(v, tokFile) {
 		t.Errorf("CredentialFile = %q", v)
 	}
 }
@@ -93,7 +97,7 @@ func TestSaveWritesThroughSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Parse("[engines.kagi]\ntoken_file = \"" + link + "\"\n")
+	cfg, err := config.Parse("[engines.kagi]\ntoken_file = \"" + filepath.ToSlash(link) + "\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +127,7 @@ func TestSaveKeepsTheLoginWhenTheFileIsUnwritable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) }) //nolint:gosec // restore a temp dir for cleanup
-	cfg, err := config.Parse("[engines.kagi]\ntoken_file = \"" + filepath.Join(locked, "tok") + "\"\n")
+	cfg, err := config.Parse("[engines.kagi]\ntoken_file = \"" + filepath.ToSlash(filepath.Join(locked, "tok")) + "\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,4 +146,10 @@ func TestSaveKeepsTheLoginWhenTheFileIsUnwritable(t *testing.T) {
 	if got := a.Providers["kagi"].Values["token"]; got != "kept" {
 		t.Errorf("auth file lost the login: %q", got)
 	}
+}
+
+// samePath compares two paths without caring about the separator the config
+// happened to use: a Windows config with forward slashes names the same file.
+func samePath(a, b string) bool {
+	return filepath.ToSlash(a) == filepath.ToSlash(b)
 }

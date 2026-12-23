@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -193,7 +194,7 @@ func TestLoginRefreshesConfiguredFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("SEARCH_TUI_AUTH", filepath.Join(dir, "auth.json"))
 	keyFile := filepath.Join(dir, "secrets", "brave-api-key")
-	cfg, err := config.Parse("[engines.brave]\napi_key_file = \"" + keyFile + "\"\n")
+	cfg, err := config.Parse("[engines.brave]\napi_key_file = \"" + filepath.ToSlash(keyFile) + "\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,14 +234,17 @@ func TestLoginRefreshesConfiguredFile(t *testing.T) {
 	if strings.TrimSpace(string(got)) != "fresh-brave-key" {
 		t.Errorf("file = %q", got)
 	}
-	if info, err := os.Stat(keyFile); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("mode = %v, %v", info, err)
+	// Windows has no file modes; the product still asks for 0600.
+	if info, err := os.Stat(keyFile); err != nil {
+		t.Fatalf("stat: %v", err)
+	} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 600", info.Mode().Perm())
 	}
-	if !strings.Contains(r.focus.flash, keyFile) {
+	if !strings.Contains(filepath.ToSlash(r.focus.flash), filepath.ToSlash(keyFile)) {
 		t.Errorf("flash should name the file it refreshed: %q", r.focus.flash)
 	}
 	// Both sources now agree, and the engine reads the new value.
-	if v := a.Cfg.EngineConfig("brave").CredentialFile("api_key"); v != keyFile {
+	if v := a.Cfg.EngineConfig("brave").CredentialFile("api_key"); filepath.ToSlash(v) != filepath.ToSlash(keyFile) {
 		t.Errorf("CredentialFile = %q", v)
 	}
 }
