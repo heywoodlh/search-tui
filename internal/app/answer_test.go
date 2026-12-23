@@ -5,8 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -42,12 +40,9 @@ func TestPlanQuestion(t *testing.T) {
 // AI summary still answers when a summariser command is configured.
 func TestAnswerUsesSummaryCommand(t *testing.T) {
 	a := testApp(t)
-	dir := t.TempDir()
-	script := filepath.Join(dir, "summarise.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat >/dev/null\necho 'a short answer'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	a.Cfg.Summary.Command = script
+	// echo goes through the shell the command runs in (sh -c, or cmd /C on
+	// Windows), so no script file is needed and the test is portable.
+	a.Cfg.Summary.Command = "echo a short answer"
 	p, err := a.Plan("who is heywoodlh ?", PlanOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +63,7 @@ func TestAnswerUsesSummaryCommand(t *testing.T) {
 	}
 	// A query that did not ask a question never gets a summary.
 	p.Query.Question = false
-	a.Cfg.Summary.Command = script
+	a.Cfg.Summary.Command = "echo a short answer"
 	if got := a.Answer(context.Background(), &p, rs); got != nil {
 		t.Errorf("answer for a non-question = %+v, want nil", got)
 	}
